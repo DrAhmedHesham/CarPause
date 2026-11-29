@@ -1,0 +1,10 @@
+{
+    Filter = {
+        Executables = (
+            "SpringBoard",
+            "carkitd",
+            "bluetoothd",
+            "iaptransportd"
+        );
+    };
+}
