@@ -1,0 +1,9 @@
+# Theos build output
+.theos/
+*/.theos/
+
+# Built packages go to GitHub Releases
+packages/
+
+# macOS
+.DS_Store
