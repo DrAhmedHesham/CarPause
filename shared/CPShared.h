@@ -62,6 +62,32 @@ static inline int CPConnectedToken(void) {
     return token;
 }
 
+// Each injected process records when its hooks loaded and which of them took,
+// for the debug report: state = (load time << 8) | flags.
+#define kCPLoadedPrefix "com.drahmedhesham.carpause.loaded."
+enum {
+    CPHookCarPlayAllowedFn  = 1 << 0,  // CRIsCarPlayAllowed hooked
+    CPHookPreferencesClass  = 1 << 1,  // -[CRCarPlayPreferences isCarPlayAllowed] hooked
+    CPHookServiceAgentClass = 1 << 2,  // CRCarKitServiceAgent hooked
+    CPHookAgentCaptured     = 1 << 3,  // carkitd service agent found
+    CPHookSessionWatcher    = 1 << 4,  // watching CarPlay sessions
+    CPHookSpringBoard       = 1 << 5,  // SpringBoard controller running
+};
+
+static inline uint64_t CPReadLoaded(const char *process) {
+    char name[128];
+    snprintf(name, sizeof(name), "%s%s", kCPLoadedPrefix, process);
+    int token;
+    if (notify_register_check(name, &token) != NOTIFY_STATUS_OK) return 0;
+    uint64_t state = 0;
+    notify_get_state(token, &state);
+    notify_cancel(token);
+    return state;
+}
+
+// SpringBoard keeps a short log of what CarPause did, for the debug report.
+#define kCPEventLogPath @"/var/mobile/Library/Logs/CarPause.log"
+
 static inline BOOL CPIsConnected(void) {
     int token = CPConnectedToken();
     if (token < 0) return NO;

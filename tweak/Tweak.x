@@ -30,6 +30,32 @@ static NSString *CPExecutableName(void) {
     return [[NSString stringWithUTF8String:path] lastPathComponent] ?: @"";
 }
 
+#pragma mark - Hook status
+
+// Records which hooks took in this process, for the debug report.
+static uint64_t gHookFlags;
+static uint64_t gLoadTime;
+static char gLoadedName[128];
+
+static void CPMarkHook(uint64_t flag) {
+    gHookFlags |= flag;
+    if (!gLoadedName[0]) return;
+    // Keep the registration open for the life of the process: notifyd drops a
+    // name's state once nobody is registered for it.
+    static int token = -1;
+    if (token < 0 && notify_register_check(gLoadedName, &token) != NOTIFY_STATUS_OK) {
+        token = -1;
+        return;
+    }
+    notify_set_state(token, (gLoadTime << 8) | gHookFlags);
+}
+
+static void CPStartHookStatus(NSString *exe) {
+    gLoadTime = (uint64_t)time(NULL);
+    snprintf(gLoadedName, sizeof(gLoadedName), "%s%s", kCPLoadedPrefix, exe.UTF8String);
+    CPMarkHook(0);
+}
+
 #pragma mark - CarKit, in every injected daemon
 
 // The exported C check. Its arguments are unknown across versions, so pass the
@@ -90,6 +116,7 @@ static void CPWatchSessions(CRCarKitServiceAgent *agent) {
         [status addSessionObserver:gWatcher];
         BOOL connected = [status respondsToSelector:@selector(currentSession)] && [status currentSession] != nil;
         CPPublishConnected(connected);
+        CPMarkHook(CPHookSessionWatcher);
     } @catch (NSException *e) {
         CPLog(@"carkitd: watch failed %@", e);
     }
@@ -100,6 +127,7 @@ static void CPWatchSessions(CRCarKitServiceAgent *agent) {
 - (id)initWithVehicleStore:(id)store sessionStatus:(id)status bluetoothManager:(id)bt preferences:(id)prefs connectionTimeServiceAgent:(id)timeAgent {
     id agent = %orig;
     gAgent = agent;
+    if (agent) CPMarkHook(CPHookAgentCaptured);
     // carkitd starts with no session, so clear anything left from before.
     CPPublishConnected(NO);
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -143,6 +171,40 @@ static void CPCarkitdStateChanged(void) {
 
 static dispatch_source_t gResumeTimer;
 
+// Appends one line to the event log and keeps it to the last few hundred lines.
+static void CPEvent(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
+static void CPEvent(NSString *format, ...) {
+    va_list args;
+    va_start(args, format);
+    NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    CPLog(@"%@", message);
+
+    static NSDateFormatter *formatter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        formatter = [NSDateFormatter new];
+        formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        formatter.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+    });
+    NSString *line = [NSString stringWithFormat:@"%@  %@\n", [formatter stringFromDate:NSDate.date], message];
+
+    NSString *path = kCPEventLogPath;
+    NSString *existing = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    NSString *combined = [existing stringByAppendingString:line];
+    NSArray *lines = [combined componentsSeparatedByString:@"\n"];
+    if (lines.count > 400) {
+        combined = [[lines subarrayWithRange:NSMakeRange(lines.count - 300, 300)] componentsJoinedByString:@"\n"];
+    }
+    [combined writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+static NSString *CPDescribeState(uint64_t state) {
+    if (!CPStateIsPaused(state)) return @"running";
+    if (state == UINT64_MAX) return @"paused until resumed";
+    return [NSString stringWithFormat:@"paused for %llu more s", state - (uint64_t)time(NULL)];
+}
+
 static int CPPauseMinutes(void) {
     CFPreferencesAppSynchronize(kCPPrefsDomain);
     CFPropertyListRef value = CFPreferencesCopyAppValue(CFSTR("PauseMinutes"), kCPPrefsDomain);
@@ -169,7 +231,7 @@ static void CPScheduleResume(uint64_t state) {
     gResumeTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
     dispatch_source_set_timer(gResumeTimer, dispatch_walltime(NULL, delay * NSEC_PER_SEC), DISPATCH_TIME_FOREVER, NSEC_PER_SEC);
     dispatch_source_set_event_handler(gResumeTimer, ^{
-        CPLog(@"auto-resume");
+        CPEvent(@"Auto resume");
         CPWriteState(0);
     });
     dispatch_resume(gResumeTimer);
@@ -183,33 +245,40 @@ static void CPWriteState(uint64_t state) {
     CPScheduleResume(state);
 }
 
-static void CPPause(void) {
+static void CPPause(NSString *source) {
     int minutes = CPPauseMinutes();
     uint64_t state = minutes == 0 ? UINT64_MAX : (uint64_t)time(NULL) + (uint64_t)minutes * 60;
-    CPLog(@"pause for %d min", minutes);
+    CPEvent(@"Pause from %@ (%@, CarPlay %@)", source,
+            minutes == 0 ? @"until resumed" : [NSString stringWithFormat:@"%d min", minutes],
+            CPIsConnected() ? @"connected" : @"not connected");
     CPWriteState(state);
 }
 
-static void CPResume(void) {
-    CPLog(@"resume");
+static void CPResume(NSString *source) {
+    CPEvent(@"Resume from %@", source);
     CPWriteState(0);
 }
 
 static void CPSetUpSpringBoard(void) {
     // Pick up a pause that outlived a respring, or clear one that expired.
     uint64_t state = CPReadState();
+    CPEvent(@"SpringBoard started, %@, CarPlay %@", CPDescribeState(state), CPIsConnected() ? @"connected" : @"not connected");
     if (state != 0 && !CPStateIsPaused(state)) CPWriteState(0);
     else CPScheduleResume(state);
+    CPMarkHook(CPHookSpringBoard);
 
     int token;
     notify_register_dispatch(kCPToggleNotification, &token, dispatch_get_main_queue(), ^(int t) {
-        if (CPIsPaused()) CPResume(); else CPPause();
+        if (CPIsPaused()) CPResume(@"toggle"); else CPPause(@"toggle");
     });
     notify_register_dispatch(kCPPauseNotification, &token, dispatch_get_main_queue(), ^(int t) {
-        CPPause();
+        CPPause(@"Control Center");
     });
     notify_register_dispatch(kCPResumeNotification, &token, dispatch_get_main_queue(), ^(int t) {
-        CPResume();
+        CPResume(@"Control Center");
+    });
+    notify_register_dispatch(kCPConnectedNotification, &token, dispatch_get_main_queue(), ^(int t) {
+        CPEvent(@"CarPlay %@", CPIsConnected() ? @"connected" : @"disconnected");
     });
 }
 
@@ -218,14 +287,24 @@ static void CPSetUpSpringBoard(void) {
 static void CPHookCarKit(void) {
     dlopen("/System/Library/PrivateFrameworks/CarKit.framework/CarKit", RTLD_LAZY);
     void *sym = dlsym(RTLD_DEFAULT, "CRIsCarPlayAllowed");
-    if (sym) MSHookFunction(sym, (void *)hook_CRIsCarPlayAllowed, (void **)&orig_CRIsCarPlayAllowed);
-    else CPLog(@"CRIsCarPlayAllowed not found");
-    if (objc_getClass("CRCarPlayPreferences")) %init(CarKit);
+    if (sym) {
+        MSHookFunction(sym, (void *)hook_CRIsCarPlayAllowed, (void **)&orig_CRIsCarPlayAllowed);
+        CPMarkHook(CPHookCarPlayAllowedFn);
+    } else {
+        CPLog(@"CRIsCarPlayAllowed not found");
+    }
+    if (objc_getClass("CRCarPlayPreferences")) {
+        %init(CarKit);
+        CPMarkHook(CPHookPreferencesClass);
+    }
 }
 
 %ctor {
     @autoreleasepool {
         NSString *exe = CPExecutableName();
+        if ([@[@"SpringBoard", @"carkitd", @"bluetoothd", @"iaptransportd"] containsObject:exe]) {
+            CPStartHookStatus(exe);
+        }
 
         if ([exe isEqualToString:@"SpringBoard"]) {
             CPSetUpSpringBoard();
@@ -234,7 +313,10 @@ static void CPHookCarKit(void) {
 
         if ([exe isEqualToString:@"carkitd"]) {
             CPHookCarKit();
-            if (objc_getClass("CRCarKitServiceAgent")) %init(Carkitd);
+            if (objc_getClass("CRCarKitServiceAgent")) {
+                %init(Carkitd);
+                CPMarkHook(CPHookServiceAgentClass);
+            }
             int token;
             notify_register_dispatch(kCPStateNotification, &token, dispatch_get_main_queue(), ^(int t) {
                 CPCarkitdStateChanged();
