@@ -9,8 +9,35 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
+			<key>id</key>
+			<string>statusGroup</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSTitleValueCell</string>
+			<key>id</key>
+			<string>status</string>
+			<key>label</key>
+			<string>Status</string>
+			<key>get</key>
+			<string>statusValue:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>id</key>
+			<string>toggle</string>
+			<key>label</key>
+			<string>Pause CarPlay</string>
+			<key>action</key>
+			<string>toggleNow</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Pausing ends the CarPlay session and stops the car from reconnecting, without turning off Wi-Fi or Bluetooth. The "Turn On Wi-Fi" alert is also hidden while paused. Add the CarPause button in Settings, Control Center.</string>
+			<string>Wi-Fi and Bluetooth stay on while CarPlay is paused, and the "Turn On Wi-Fi" alert stays quiet.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -55,21 +82,44 @@
 				<string>Never</string>
 			</array>
 		</dict>
+
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>Other tools can trigger it with the Darwin notification com.drahmedhesham.carpause.toggle.</string>
+			<key>id</key>
+			<string>supportGroup</string>
+			<key>label</key>
+			<string>Support</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>id</key>
-			<string>toggle</string>
+			<string>email</string>
 			<key>label</key>
-			<string>Pause CarPlay Now</string>
+			<string>Contact the Developer</string>
 			<key>action</key>
-			<string>toggleNow</string>
+			<string>emailDeveloper</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>id</key>
+			<string>debug</string>
+			<key>label</key>
+			<string>Share Debug Info</string>
+			<key>action</key>
+			<string>shareDebugInfo</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>id</key>
+			<string>source</string>
+			<key>label</key>
+			<string>Source Code</string>
+			<key>action</key>
+			<string>openSource</string>
 		</dict>
 	</array>
 </dict>
