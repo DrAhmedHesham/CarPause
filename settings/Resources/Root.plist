@@ -36,8 +36,6 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>Wi-Fi and Bluetooth stay on while CarPlay is paused, and the "Turn On Wi-Fi" alert stays quiet.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -97,19 +95,9 @@
 			<key>id</key>
 			<string>email</string>
 			<key>label</key>
-			<string>Contact the Developer</string>
+			<string>Email</string>
 			<key>action</key>
 			<string>emailDeveloper</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>id</key>
-			<string>debug</string>
-			<key>label</key>
-			<string>Share Debug Info</string>
-			<key>action</key>
-			<string>shareDebugInfo</string>
 		</dict>
 		<dict>
 			<key>cell</key>

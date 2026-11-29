@@ -4,6 +4,7 @@
 #import <Preferences/PSSpecifier.h>
 #import <Preferences/PSTableCell.h>
 #include <sys/utsname.h>
+#include <sys/sysctl.h>
 #import "../shared/CPShared.h"
 
 #ifndef CP_VERSION
@@ -109,7 +110,6 @@ static UIImage *CPSymbol(NSString *name) {
 
     NSDictionary<NSString *, UIImage *> *icons = @{
         @"email":  CPRowIcon(UIColor.systemBlueColor, CPSymbol(@"envelope.fill"), 17),
-        @"debug":  CPRowIcon(UIColor.systemGrayColor, CPSymbol(@"ladybug.fill"), 16),
         @"source": CPRowIcon([UIColor colorWithWhite:0.09 alpha:1], github, 17),
     };
     for (PSSpecifier *specifier in _specifiers) {
@@ -180,16 +180,11 @@ static UIImage *CPSymbol(NSString *name) {
     toggle.name = paused ? @"Resume CarPlay" : @"Pause CarPlay";
     [toggle setProperty:@(paused || connected) forKey:@"enabled"];
 
-    PSSpecifier *group = [self CP_specifier:@"statusGroup"];
-    NSString *footer = paused || connected ? nil : @"Connect to CarPlay to pause it.";
-    if (footer) [group setProperty:footer forKey:@"footerText"];
-    else [group removePropertyForKey:@"footerText"];
 }
 
 - (void)CP_refreshStatus {
     if (!_specifiers) return;
     [self CP_updateStatusSpecifiers];
-    [self reloadSpecifierID:@"statusGroup" animated:NO];
     [self reloadSpecifierID:@"status" animated:NO];
     [self reloadSpecifierID:@"toggle" animated:NO];
 }
@@ -208,12 +203,11 @@ static UIImage *CPSymbol(NSString *name) {
         UIView *holder = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 8)];
         [holder addSubview:dot];
         cell.accessoryView = holder;
-    } else if ([@[@"email", @"debug", @"source"] containsObject:identifier]) {
+    } else if ([@[@"email", @"source"] containsObject:identifier]) {
         // Rows that leave the page read as regular rows, with a small arrow.
         cell.textLabel.textColor = UIColor.labelColor;
         UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold];
-        NSString *symbol = [identifier isEqualToString:@"debug"] ? @"square.and.arrow.up" : @"arrow.up.right";
-        UIImageView *arrow = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol withConfiguration:config]];
+        UIImageView *arrow = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"arrow.up.right" withConfiguration:config]];
         arrow.tintColor = UIColor.tertiaryLabelColor;
         cell.accessoryView = arrow;
     }
@@ -231,73 +225,220 @@ static UIImage *CPSymbol(NSString *name) {
     [UIApplication.sharedApplication openURL:[NSURL URLWithString:kCPSourceURL] options:@{} completionHandler:nil];
 }
 
-- (NSString *)CP_debugReport {
+
+#pragma mark Report
+
+static NSString *CPYesNo(BOOL value) { return value ? @"yes" : @"no"; }
+
+static NSString *CPSysctlString(const char *name) {
+    char buffer[256] = {0};
+    size_t size = sizeof(buffer) - 1;
+    if (sysctlbyname(name, buffer, &size, NULL, 0) != 0) return @"?";
+    return [NSString stringWithUTF8String:buffer] ?: @"?";
+}
+
+static NSString *CPDuration(NSTimeInterval seconds) {
+    long s = (long)seconds;
+    if (s >= 86400) return [NSString stringWithFormat:@"%ldd %ldh", s / 86400, (s % 86400) / 3600];
+    if (s >= 3600) return [NSString stringWithFormat:@"%ldh %ldm", s / 3600, (s % 3600) / 60];
+    return [NSString stringWithFormat:@"%ldm %lds", s / 60, s % 60];
+}
+
+static NSDateFormatter *CPDateFormatter(void) {
+    NSDateFormatter *formatter = [NSDateFormatter new];
+    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    formatter.dateFormat = @"yyyy-MM-dd HH:mm:ss ZZZZZ";
+    return formatter;
+}
+
+// Package versions from dpkg, for the packages that matter here.
+static NSDictionary<NSString *, NSString *> *CPPackageVersions(NSArray<NSString *> *packages) {
+    NSString *status = [NSString stringWithContentsOfFile:@"/var/jb/var/lib/dpkg/status" encoding:NSUTF8StringEncoding error:nil];
+    NSMutableDictionary *versions = [NSMutableDictionary dictionary];
+    for (NSString *paragraph in [status componentsSeparatedByString:@"\n\n"]) {
+        NSString *package = nil, *version = nil, *state = nil;
+        for (NSString *line in [paragraph componentsSeparatedByString:@"\n"]) {
+            if ([line hasPrefix:@"Package: "]) package = [line substringFromIndex:9];
+            else if ([line hasPrefix:@"Version: "]) version = [line substringFromIndex:9];
+            else if ([line hasPrefix:@"Status: "]) state = [line substringFromIndex:8];
+        }
+        if (package && [packages containsObject:package] && [state hasSuffix:@"installed"]) {
+            versions[package] = version ?: @"?";
+        }
+    }
+    return versions;
+}
+
+static NSString *CPHookLine(const char *process) {
+    uint64_t state = CPReadLoaded(process);
+    if (state == 0) return [NSString stringWithFormat:@"%-14s not loaded", process];
+    uint64_t flags = state & 0xff;
+    NSDate *when = [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)(state >> 8)];
+    NSMutableArray *parts = [NSMutableArray array];
+    if (flags & CPHookSpringBoard)       [parts addObject:@"controller"];
+    if (flags & CPHookCarPlayAllowedFn)  [parts addObject:@"CRIsCarPlayAllowed"];
+    if (flags & CPHookPreferencesClass)  [parts addObject:@"CRCarPlayPreferences"];
+    if (flags & CPHookServiceAgentClass) [parts addObject:@"CRCarKitServiceAgent"];
+    if (flags & CPHookAgentCaptured)     [parts addObject:@"agent"];
+    if (flags & CPHookSessionWatcher)    [parts addObject:@"session watcher"];
+    return [NSString stringWithFormat:@"%-14s loaded %@ [%@]", process,
+            [CPDateFormatter() stringFromDate:when], parts.count ? [parts componentsJoinedByString:@", "] : @"no hooks"];
+}
+
+// Crash reports from the last week for the processes CarPause touches.
+static NSArray<NSString *> *CPRecentCrashPaths(void) {
+    NSString *dir = @"/var/mobile/Library/Logs/CrashReporter";
+    NSArray *prefixes = @[@"SpringBoard", @"carkitd", @"bluetoothd", @"iaptransportd", @"Preferences", @"CarPlay", @"mediaserverd"];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSDate *cutoff = [NSDate dateWithTimeIntervalSinceNow:-7 * 86400];
+    NSMutableArray<NSDictionary *> *found = [NSMutableArray array];
+    for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:nil]) {
+        if (![name hasSuffix:@".ips"]) continue;
+        BOOL relevant = NO;
+        for (NSString *prefix in prefixes) {
+            if ([name hasPrefix:[prefix stringByAppendingString:@"-"]] || [name hasPrefix:[prefix stringByAppendingString:@"."]]) relevant = YES;
+        }
+        if (!relevant) continue;
+        NSString *path = [dir stringByAppendingPathComponent:name];
+        NSDate *date = [fm attributesOfItemAtPath:path error:nil].fileModificationDate;
+        if (date && [date compare:cutoff] == NSOrderedDescending) [found addObject:@{@"path": path, @"date": date}];
+    }
+    [found sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) { return [b[@"date"] compare:a[@"date"]]; }];
+    NSMutableArray *paths = [NSMutableArray array];
+    for (NSDictionary *item in found) [paths addObject:item[@"path"]];
+    return paths;
+}
+
+static NSString *CPListDirectory(NSString *dir, NSString *extension) {
+    NSMutableArray *names = [NSMutableArray array];
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
+        if ([name.pathExtension isEqualToString:extension]) [names addObject:name.stringByDeletingPathExtension];
+    }
+    [names sortUsingSelector:@selector(caseInsensitiveCompare:)];
+    return names.count ? [names componentsJoinedByString:@", "] : @"none";
+}
+
+- (NSString *)CP_report {
+    NSFileManager *fm = NSFileManager.defaultManager;
     struct utsname info;
     uname(&info);
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *(^yesNo)(BOOL) = ^(BOOL value) { return value ? @"yes" : @"no"; };
-    NSString *(^installed)(NSString *) = ^(NSString *path) { return yesNo([fm fileExistsAtPath:path]); };
+    UIDevice *device = UIDevice.currentDevice;
+    device.batteryMonitoringEnabled = YES;
 
-    CFPreferencesAppSynchronize(kCPPrefsDomain);
-    id minutes = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("PauseMinutes"), kCPPrefsDomain));
+    struct timeval boot = {0};
+    size_t bootSize = sizeof(boot);
+    sysctlbyname("kern.boottime", &boot, &bootSize, NULL, 0);
+    NSTimeInterval uptime = boot.tv_sec ? NSDate.date.timeIntervalSince1970 - boot.tv_sec : 0;
+    NSDictionary *fsAttributes = [fm attributesOfFileSystemForPath:@"/var" error:nil];
+    unsigned long long freeBytes = [fsAttributes[NSFileSystemFreeSize] unsignedLongLongValue];
 
-    NSDateFormatter *iso = [NSDateFormatter new];
-    iso.dateFormat = @"yyyy-MM-dd HH:mm:ss ZZZZZ";
+    NSMutableString *r = [NSMutableString string];
+    [r appendString:@"CarPause report\n"];
+    [r appendFormat:@"Generated  %@\n", [CPDateFormatter() stringFromDate:NSDate.date]];
 
-    NSMutableString *report = [NSMutableString string];
-    [report appendString:@"CarPause debug info\n\n"];
-    [report appendFormat:@"Date: %@\n", [iso stringFromDate:NSDate.date]];
-    [report appendFormat:@"CarPause: %s\n", CP_VERSION];
-    [report appendFormat:@"Device: %s\n", info.machine];
-    [report appendFormat:@"iOS: %@ (%s)\n", UIDevice.currentDevice.systemVersion, info.version];
-    [report appendString:@"\n"];
-    [report appendFormat:@"Status: %@\n", [self CP_statusText]];
-    [report appendFormat:@"Raw state: %llu\n", CPReadState()];
-    [report appendFormat:@"CarPlay connected: %@\n", yesNo(CPIsConnected())];
-    [report appendFormat:@"Resume after: %@\n", minutes ? [NSString stringWithFormat:@"%@ min", minutes] : @"default"];
-    [report appendString:@"\n"];
-    [report appendFormat:@"Tweak installed: %@\n", installed(@"/var/jb/Library/MobileSubstrate/DynamicLibraries/CarPause.dylib")];
-    [report appendFormat:@"Control Center module: %@\n", installed(@"/var/jb/Library/ControlCenter/Bundles/CarPauseModule.bundle")];
-    [report appendFormat:@"CCSupport: %@\n", installed(@"/var/jb/Library/MobileSubstrate/DynamicLibraries/CCSupport.dylib")];
-    [report appendFormat:@"ElleKit: %@\n", installed(@"/var/jb/usr/lib/ellekit/libellekit.dylib")];
-    [report appendFormat:@"CarHub: %@\n", installed(@"/var/jb/Library/MobileSubstrate/DynamicLibraries/CSSystem.dylib")];
-    return report;
-}
+    [r appendString:@"\n== Device ==\n"];
+    [r appendFormat:@"Model           %s\n", info.machine];
+    [r appendFormat:@"iOS             %@ (%@)\n", device.systemVersion, CPSysctlString("kern.osversion")];
+    [r appendFormat:@"Kernel          %s\n", info.release];
+    [r appendFormat:@"Uptime          %@\n", CPDuration(uptime)];
+    [r appendFormat:@"Locale          %@, %@\n", NSLocale.currentLocale.localeIdentifier, NSTimeZone.localTimeZone.name];
+    [r appendFormat:@"Low Power Mode  %@\n", CPYesNo(NSProcessInfo.processInfo.lowPowerModeEnabled)];
+    [r appendFormat:@"Battery         %.0f%%\n", device.batteryLevel < 0 ? -1 : device.batteryLevel * 100];
+    [r appendFormat:@"Free space      %.1f GB\n", freeBytes / 1e9];
 
-- (NSURL *)CP_writeDebugReport {
-    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"CarPause Debug Info.txt"];
-    [[self CP_debugReport] writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    return [NSURL fileURLWithPath:path];
-}
-
-- (void)shareDebugInfo {
-    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[[self CP_writeDebugReport]] applicationActivities:nil];
-    UIPopoverPresentationController *popover = share.popoverPresentationController;
-    if (popover) {
-        PSSpecifier *row = [self CP_specifier:@"debug"];
-        NSIndexPath *indexPath = [self indexPathForSpecifier:row];
-        UITableViewCell *cell = indexPath ? [self.table cellForRowAtIndexPath:indexPath] : nil;
-        popover.sourceView = cell ?: self.view;
-        popover.sourceRect = cell ? cell.bounds : CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+    [r appendString:@"\n== Jailbreak ==\n"];
+    NSString *jbRoot = [fm destinationOfSymbolicLinkAtPath:@"/var/jb" error:nil] ?: ([fm fileExistsAtPath:@"/var/jb"] ? @"/var/jb" : @"missing");
+    [r appendFormat:@"Root            %@\n", jbRoot];
+    NSArray *packages = @[@"com.drahmedhesham.carpause", @"com.opa334.ccsupport", @"ellekit", @"preferenceloader",
+                          @"mobilesubstrate", @"com.drahmedhesham.carhub", @"com.opa334.libsandy", @"com.opa334.dopamine"];
+    NSDictionary *versions = CPPackageVersions(packages);
+    for (NSString *package in packages) {
+        [r appendFormat:@"%-30s %@\n", package.UTF8String, versions[package] ?: @"not installed"];
     }
-    [self presentViewController:share animated:YES completion:nil];
+
+    [r appendString:@"\n== CarPause ==\n"];
+    [r appendFormat:@"Version         %s\n", CP_VERSION];
+    [r appendFormat:@"Status          %@\n", [self CP_statusText]];
+    [r appendFormat:@"Raw state       %llu\n", CPReadState()];
+    [r appendFormat:@"Connected       %@\n", CPYesNo(CPIsConnected())];
+    CFPreferencesAppSynchronize(kCPPrefsDomain);
+    NSArray *keys = CFBridgingRelease(CFPreferencesCopyKeyList(kCPPrefsDomain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
+    if (keys.count) {
+        NSDictionary *prefs = CFBridgingRelease(CFPreferencesCopyMultiple((__bridge CFArrayRef)keys, kCPPrefsDomain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
+        for (NSString *key in [keys sortedArrayUsingSelector:@selector(compare:)]) {
+            [r appendFormat:@"Pref %-10s %@\n", key.UTF8String, prefs[key]];
+        }
+    } else {
+        [r appendString:@"Prefs           defaults\n"];
+    }
+
+    [r appendString:@"\n== Hooks ==\n"];
+    for (NSString *process in @[@"SpringBoard", @"carkitd", @"bluetoothd", @"iaptransportd"]) {
+        [r appendFormat:@"%@\n", CPHookLine(process.UTF8String)];
+    }
+
+    [r appendString:@"\n== Files ==\n"];
+    NSDictionary *files = @{
+        @"Tweak":           @"/var/jb/Library/MobileSubstrate/DynamicLibraries/CarPause.dylib",
+        @"Filter":          @"/var/jb/Library/MobileSubstrate/DynamicLibraries/CarPause.plist",
+        @"Control Center":  @"/var/jb/Library/ControlCenter/Bundles/CarPauseModule.bundle/CarPauseModule",
+        @"Settings":        @"/var/jb/Library/PreferenceBundles/CarPausePrefs.bundle/CarPausePrefs",
+        @"Settings entry":  @"/var/jb/Library/PreferenceLoader/Preferences/CarPause.plist",
+    };
+    for (NSString *label in [files.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        [r appendFormat:@"%-15s %@\n", label.UTF8String, [fm fileExistsAtPath:files[label]] ? @"ok" : @"MISSING"];
+    }
+
+    [r appendString:@"\n== Other tweaks ==\n"];
+    [r appendFormat:@"%@\n", CPListDirectory(@"/var/jb/Library/MobileSubstrate/DynamicLibraries", @"dylib")];
+    [r appendString:@"\n== Control Center modules ==\n"];
+    [r appendFormat:@"%@\n", CPListDirectory(@"/var/jb/Library/ControlCenter/Bundles", @"bundle")];
+
+    [r appendString:@"\n== Recent crashes (7 days) ==\n"];
+    NSArray *crashes = CPRecentCrashPaths();
+    if (!crashes.count) [r appendString:@"none\n"];
+    for (NSString *path in crashes) [r appendFormat:@"%@\n", path.lastPathComponent];
+
+    [r appendString:@"\n== Event log (latest) ==\n"];
+    NSString *log = [NSString stringWithContentsOfFile:kCPEventLogPath encoding:NSUTF8StringEncoding error:nil];
+    NSArray *lines = [log componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];
+    lines = [lines filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
+    if (!lines.count) [r appendString:@"empty\n"];
+    NSUInteger start = lines.count > 40 ? lines.count - 40 : 0;
+    for (NSUInteger i = start; i < lines.count; i++) [r appendFormat:@"%@\n", lines[i]];
+
+    return r;
 }
 
 - (void)emailDeveloper {
     NSString *subject = [NSString stringWithFormat:@"CarPause %s", CP_VERSION];
+    NSString *report = [self CP_report];
+
     if ([MFMailComposeViewController canSendMail]) {
         MFMailComposeViewController *mail = [MFMailComposeViewController new];
         mail.mailComposeDelegate = self;
         [mail setToRecipients:@[kCPEmail]];
         [mail setSubject:subject];
-        NSData *report = [[self CP_debugReport] dataUsingEncoding:NSUTF8StringEncoding];
-        [mail addAttachmentData:report mimeType:@"text/plain" fileName:@"CarPause Debug Info.txt"];
+        [mail setMessageBody:@"\n\n\nThe CarPause report is attached." isHTML:NO];
+        [mail addAttachmentData:[report dataUsingEncoding:NSUTF8StringEncoding] mimeType:@"text/plain" fileName:@"CarPause Report.txt"];
+
+        NSData *log = [NSData dataWithContentsOfFile:kCPEventLogPath];
+        if (log.length) [mail addAttachmentData:log mimeType:@"text/plain" fileName:@"CarPause Events.txt"];
+
+        NSArray *crashes = CPRecentCrashPaths();
+        for (NSUInteger i = 0; i < MIN(crashes.count, (NSUInteger)5); i++) {
+            NSData *data = [NSData dataWithContentsOfFile:crashes[i]];
+            if (data.length) [mail addAttachmentData:data mimeType:@"text/plain" fileName:[crashes[i] lastPathComponent]];
+        }
         [self presentViewController:mail animated:YES completion:nil];
         return;
     }
-    // No Mail account set up: hand off to whatever mail app is installed.
+
+    // No Mail account: hand off to another mail app with the report in the body.
+    NSString *body = [NSString stringWithFormat:@"\n\n\n%@", report.length > 6000 ? [report substringToIndex:6000] : report];
     NSURLComponents *components = [NSURLComponents componentsWithString:[@"mailto:" stringByAppendingString:kCPEmail]];
-    components.queryItems = @[[NSURLQueryItem queryItemWithName:@"subject" value:subject]];
+    components.queryItems = @[[NSURLQueryItem queryItemWithName:@"subject" value:subject],
+                              [NSURLQueryItem queryItemWithName:@"body" value:body]];
     [UIApplication.sharedApplication openURL:components.URL options:@{} completionHandler:nil];
 }
 
