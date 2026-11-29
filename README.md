@@ -7,7 +7,7 @@
 <p align="center"><b>Pause CarPlay with one tap.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.2-ff9f0a?style=flat-square" alt="version 1.1.2">
+  <img src="https://img.shields.io/badge/version-1.2.0-ff9f0a?style=flat-square" alt="version 1.2.0">
   <img src="https://img.shields.io/badge/iOS-15%2B-111111?style=flat-square&logo=apple&logoColor=white" alt="iOS 15 and later">
   <img src="https://img.shields.io/badge/jailbreak-rootless-0a84ff?style=flat-square" alt="rootless">
   <img src="https://img.shields.io/badge/needs-CCSupport-30d158?style=flat-square" alt="needs CCSupport">
@@ -47,6 +47,8 @@ CarPause gives you a clean pause instead.
 - **No Wi-Fi alert.** "Turn On Wi-Fi to Use Wireless CarPlay" stays quiet while paused.
 - **Everything else stays on.** Wi-Fi, Bluetooth, AirPods and Apple Watch are not touched.
 - **Resumes on its own** after 2, 5, 10, 15 or 30 minutes, or only when you tap again. Set it in Settings, CarPause.
+- **Live status in Settings** showing whether CarPlay is connected, paused, and until when.
+- **Built-in support.** Settings, CarPause, Email sends a report with device details, package versions, hook status, recent events and crash logs attached.
 - **Scriptable.** Other tools can toggle it with the Darwin notification `com.drahmedhesham.carpause.toggle`.
 
 ## Install
@@ -59,9 +61,9 @@ Requires iOS 15 or later with a rootless jailbreak.
 
 ## How it works
 
-CarPause uses the same switch iOS uses when CarPlay is turned off in Screen Time. While paused, CarKit reports CarPlay as not allowed, so `carkitd` cancels the session and stops wireless reconnection, and `bluetoothd` stops offering CarPlay to the car. When you resume, the car reconnects by itself.
+CarPause uses the same switch iOS uses when CarPlay is turned off in Screen Time. While paused, CarKit reports CarPlay as not allowed, so `carkitd` cancels the session, turns down new connection requests and stops wireless reconnection. When you resume, the car reconnects by itself.
 
-The pause state is held by the system notification service rather than a file, so the sandboxed daemons can read it. Nothing is written to disk and no system setting is changed.
+The pause state is held by the system notification service rather than a file, so the sandboxed daemons can read it. No system setting is changed. The only file CarPause writes is a short event log in `/var/mobile/Library/Logs/CarPause.log`, used for support reports.
 
 ## Building
 
