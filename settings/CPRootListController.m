@@ -6,6 +6,7 @@
 #include <sys/utsname.h>
 #include <sys/sysctl.h>
 #import "../shared/CPShared.h"
+#import "../shared/CPGlyphs.h"
 
 #ifndef CP_VERSION
 #define CP_VERSION "1.0"
@@ -13,9 +14,6 @@
 
 static NSString *const kCPEmail = @"mail@drahmed.me";
 static NSString *const kCPSourceURL = @"https://github.com/DrAhmedHesham/CarPause";
-
-static UIColor *CPOrange(void) { return [UIColor colorWithRed:1.0 green:0.624 blue:0.039 alpha:1]; }
-static UIColor *CPGreen(void)  { return [UIColor colorWithRed:0.188 green:0.82 blue:0.345 alpha:1]; }
 
 #pragma mark - Row icons
 
@@ -40,48 +38,163 @@ static UIImage *CPSymbol(NSString *name) {
     return [[UIImage systemImageNamed:name withConfiguration:config] imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
 }
 
-#pragma mark - Header
+#pragma mark - Status
 
-@interface CPHeaderView : UIView
+static CPGlyphState CPCurrentState(void) {
+    if (CPIsPaused()) return CPGlyphStatePaused;
+    return CPIsConnected() ? CPGlyphStateActive : CPGlyphStateInactive;
+}
+
+static NSString *CPResumeTime(void) {
+    uint64_t state = CPReadState();
+    if (!CPStateIsPaused(state) || state == UINT64_MAX) return nil;
+    NSDateFormatter *formatter = [NSDateFormatter new];
+    formatter.timeStyle = NSDateFormatterShortStyle;
+    formatter.dateStyle = NSDateFormatterNoStyle;
+    return [formatter stringFromDate:[NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)state]];
+}
+
+// The car to show: the connected one, or the last one CarPause saw.
+static NSString *CPDisplayCar(void) {
+    NSString *live = CPReadCarName();
+    if (CPIsConnected() && live) return live;
+    CFPreferencesAppSynchronize(kCPPrefsDomain);
+    NSString *saved = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("LastCar"), kCPPrefsDomain));
+    if ([saved isKindOfClass:NSString.class] && saved.length) return saved;
+    return live;
+}
+
+// The large icon on the card: the Control Center tile, drawn at 70pt.
+static UIImage *CPStatusTile(CPGlyphState state) {
+    CGFloat side = 70;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side) format:format];
+    UIImage *glyph = CPGlyph(state);
+    UIColor *tint = state == CPGlyphStatePaused ? CPOrange() : UIColor.whiteColor;
+    glyph = [glyph imageWithTintColor:tint renderingMode:UIImageRenderingModeAlwaysOriginal];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+        [[UIColor colorWithRed:0.11 green:0.11 blue:0.118 alpha:1] setFill];
+        UIBezierPath *tile = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, side, side) cornerRadius:side * 0.25];
+        [tile fill];
+        CGFloat g = side * 0.72;
+        [glyph drawInRect:CGRectMake((side - g) / 2, (side - g) / 2, g, g)];
+    }];
+}
+
+// The card at the top of the page: the current state, the car, and the one
+// action that makes sense right now.
+@interface CPStatusCard : UIView
+@property (nonatomic, copy) void (^onAction)(void);
+- (void)refresh;
 @end
 
-@implementation CPHeaderView
+@implementation CPStatusCard {
+    UIImageView *_icon;
+    UILabel *_title;
+    UILabel *_subtitle;
+    UIView *_divider;
+    UIButton *_button;
+    NSLayoutConstraint *_subtitleBottom;
+    NSLayoutConstraint *_buttonBottom;
+}
 
-- (instancetype)initWithBundle:(NSBundle *)bundle {
-    if ((self = [super initWithFrame:CGRectMake(0, 0, 320, 196)])) {
-        UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"header" inBundle:bundle compatibleWithTraitCollection:nil]];
-        icon.translatesAutoresizingMaskIntoConstraints = NO;
-        icon.layer.cornerRadius = 16;
-        icon.layer.cornerCurve = kCACornerCurveContinuous;
-        icon.clipsToBounds = YES;
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+        self.layer.cornerRadius = 14;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.clipsToBounds = YES;
 
-        UILabel *title = [UILabel new];
-        title.translatesAutoresizingMaskIntoConstraints = NO;
-        title.text = @"CarPause";
-        title.font = [UIFont systemFontOfSize:28 weight:UIFontWeightBold];
-        title.textColor = UIColor.labelColor;
+        _icon = [UIImageView new];
+        _title = [UILabel new];
+        _title.font = [UIFont systemFontOfSize:19 weight:UIFontWeightSemibold];
+        _title.textColor = UIColor.labelColor;
+        _title.textAlignment = NSTextAlignmentCenter;
+        _title.adjustsFontSizeToFitWidth = YES;
+        _title.minimumScaleFactor = 0.8;
+        _subtitle = [UILabel new];
+        _subtitle.font = [UIFont systemFontOfSize:14];
+        _subtitle.textColor = UIColor.secondaryLabelColor;
+        _subtitle.textAlignment = NSTextAlignmentCenter;
+        _divider = [UIView new];
+        _divider.backgroundColor = UIColor.separatorColor;
+        _button = [UIButton buttonWithType:UIButtonTypeSystem];
+        _button.titleLabel.font = [UIFont systemFontOfSize:17];
+        [_button addTarget:self action:@selector(CP_tapped) forControlEvents:UIControlEventTouchUpInside];
 
-        UILabel *subtitle = [UILabel new];
-        subtitle.translatesAutoresizingMaskIntoConstraints = NO;
-        subtitle.text = @"Pause CarPlay with one tap.";
-        subtitle.font = [UIFont systemFontOfSize:15];
-        subtitle.textColor = UIColor.secondaryLabelColor;
-
-        [self addSubview:icon];
-        [self addSubview:title];
-        [self addSubview:subtitle];
+        for (UIView *view in @[_icon, _title, _subtitle, _divider, _button]) {
+            view.translatesAutoresizingMaskIntoConstraints = NO;
+            [self addSubview:view];
+        }
+        CGFloat hairline = 1.0 / UIScreen.mainScreen.scale;
+        _subtitleBottom = [_subtitle.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-20];
+        _buttonBottom = [_button.bottomAnchor constraintEqualToAnchor:self.bottomAnchor];
         [NSLayoutConstraint activateConstraints:@[
-            [icon.topAnchor constraintEqualToAnchor:self.topAnchor constant:24],
-            [icon.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
-            [icon.widthAnchor constraintEqualToConstant:72],
-            [icon.heightAnchor constraintEqualToConstant:72],
-            [title.topAnchor constraintEqualToAnchor:icon.bottomAnchor constant:14],
-            [title.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
-            [subtitle.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:4],
-            [subtitle.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+            [_icon.topAnchor constraintEqualToAnchor:self.topAnchor constant:22],
+            [_icon.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+            [_icon.widthAnchor constraintEqualToConstant:70],
+            [_icon.heightAnchor constraintEqualToConstant:70],
+            [_title.topAnchor constraintEqualToAnchor:_icon.bottomAnchor constant:12],
+            [_title.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16],
+            [_title.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-16],
+            [_subtitle.topAnchor constraintEqualToAnchor:_title.bottomAnchor constant:3],
+            [_subtitle.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16],
+            [_subtitle.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-16],
+            [_divider.topAnchor constraintEqualToAnchor:_subtitle.bottomAnchor constant:18],
+            [_divider.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+            [_divider.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+            [_divider.heightAnchor constraintEqualToConstant:hairline],
+            [_button.topAnchor constraintEqualToAnchor:_divider.bottomAnchor],
+            [_button.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+            [_button.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+            [_button.heightAnchor constraintEqualToConstant:48],
         ]];
+        [self refresh];
     }
     return self;
+}
+
+- (void)CP_tapped {
+    if (self.onAction) self.onAction();
+}
+
+- (void)refresh {
+    CPGlyphState state = CPCurrentState();
+    NSString *car = CPDisplayCar();
+    _icon.image = CPStatusTile(state);
+
+    NSString *title, *subtitle, *action = nil;
+    UIColor *actionColor = UIColor.systemBlueColor;
+    switch (state) {
+        case CPGlyphStateActive:
+            title = car ? [NSString stringWithFormat:@"Connected To %@", car] : @"Connected";
+            subtitle = @"CarPlay is on";
+            action = @"Pause CarPlay";
+            actionColor = CPOrange();
+            break;
+        case CPGlyphStatePaused: {
+            title = car ? [NSString stringWithFormat:@"Paused On %@", car] : @"Paused";
+            NSString *time = CPResumeTime();
+            subtitle = time ? [NSString stringWithFormat:@"Back on at %@", time] : @"Until you resume it";
+            action = @"Resume Now";
+            break;
+        }
+        case CPGlyphStateInactive:
+            title = @"No Car Right Now";
+            subtitle = car ? [NSString stringWithFormat:@"Last used with %@", car] : @"Connect to CarPlay to begin";
+            break;
+    }
+    _title.text = title;
+    _subtitle.text = subtitle;
+
+    BOOL hasAction = action != nil;
+    _divider.hidden = !hasAction;
+    _button.hidden = !hasAction;
+    [_button setTitle:action forState:UIControlStateNormal];
+    [_button setTitleColor:actionColor forState:UIControlStateNormal];
+    _subtitleBottom.active = !hasAction;
+    _buttonBottom.active = hasAction;
 }
 
 @end
@@ -94,6 +207,9 @@ static UIImage *CPSymbol(NSString *name) {
 @implementation CPRootListController {
     int _stateToken;
     int _connectedToken;
+    int _carToken;
+    UIView *_header;
+    CPStatusCard *_card;
 }
 
 - (NSArray *)specifiers {
@@ -121,8 +237,6 @@ static UIImage *CPSymbol(NSString *name) {
     PSSpecifier *support = [self CP_specifier:@"supportGroup"];
     [support setProperty:[NSString stringWithFormat:@"Version %s", CP_VERSION] forKey:@"footerText"];
     [support setProperty:@1 forKey:@"footerAlignment"];
-
-    [self CP_updateStatusSpecifiers];
 }
 
 - (PSSpecifier *)CP_specifier:(NSString *)identifier {
@@ -134,15 +248,54 @@ static UIImage *CPSymbol(NSString *name) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.table.tableHeaderView = [[CPHeaderView alloc] initWithBundle:[NSBundle bundleForClass:self.class]];
 
+    _card = [CPStatusCard new];
+    _card.translatesAutoresizingMaskIntoConstraints = NO;
     __weak typeof(self) weakSelf = self;
+    _card.onAction = ^{ [weakSelf toggleNow]; };
+    _header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 240)];
+    [_header addSubview:_card];
+    [NSLayoutConstraint activateConstraints:@[
+        [_card.topAnchor constraintEqualToAnchor:_header.topAnchor constant:16],
+        [_card.leadingAnchor constraintEqualToAnchor:_header.leadingAnchor constant:20],
+        [_card.trailingAnchor constraintEqualToAnchor:_header.trailingAnchor constant:-20],
+        [_card.bottomAnchor constraintEqualToAnchor:_header.bottomAnchor constant:-4],
+    ]];
+    self.table.tableHeaderView = _header;
+
     notify_register_dispatch(kCPStateNotification, &_stateToken, dispatch_get_main_queue(), ^(int token) {
         [weakSelf CP_refreshStatus];
     });
     notify_register_dispatch(kCPConnectedNotification, &_connectedToken, dispatch_get_main_queue(), ^(int token) {
         [weakSelf CP_refreshStatus];
     });
+    notify_register_dispatch(kCPCarNameNotification, &_carToken, dispatch_get_main_queue(), ^(int token) {
+        [weakSelf CP_refreshStatus];
+    });
+}
+
+// The table header does not size itself, so measure the card for the current
+// width and hand the header back to the table when its height changes.
+- (void)CP_sizeHeader {
+    CGFloat width = self.table.bounds.size.width;
+    if (width <= 0 || !_header) return;
+    CGRect frame = _header.frame;
+    frame.size.width = width;
+    _header.frame = frame;
+    [_header setNeedsLayout];
+    [_header layoutIfNeeded];
+    CGFloat height = [_header systemLayoutSizeFittingSize:CGSizeMake(width, UILayoutFittingCompressedSize.height)
+                            withHorizontalFittingPriority:UILayoutPriorityRequired
+                                  verticalFittingPriority:UILayoutPriorityFittingSizeLevel].height;
+    if (fabs(height - frame.size.height) < 0.5) return;
+    frame.size.height = height;
+    _header.frame = frame;
+    self.table.tableHeaderView = _header;
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self CP_sizeHeader];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -153,58 +306,32 @@ static UIImage *CPSymbol(NSString *name) {
 - (void)dealloc {
     notify_cancel(_stateToken);
     notify_cancel(_connectedToken);
-}
-
-#pragma mark Status
-
-- (NSString *)CP_statusText {
-    uint64_t state = CPReadState();
-    if (CPStateIsPaused(state)) {
-        if (state == UINT64_MAX) return @"Paused";
-        NSDateFormatter *formatter = [NSDateFormatter new];
-        formatter.timeStyle = NSDateFormatterShortStyle;
-        formatter.dateStyle = NSDateFormatterNoStyle;
-        NSDate *until = [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)state];
-        return [NSString stringWithFormat:@"Paused until %@", [formatter stringFromDate:until]];
-    }
-    return CPIsConnected() ? @"Connected" : @"Not Connected";
-}
-
-- (id)statusValue:(PSSpecifier *)specifier {
-    return [self CP_statusText];
-}
-
-- (void)CP_updateStatusSpecifiers {
-    BOOL paused = CPIsPaused();
-    BOOL connected = CPIsConnected();
-    PSSpecifier *toggle = [self CP_specifier:@"toggle"];
-    toggle.name = paused ? @"Resume CarPlay" : @"Pause CarPlay";
-    [toggle setProperty:@(paused || connected) forKey:@"enabled"];
-
+    notify_cancel(_carToken);
 }
 
 - (void)CP_refreshStatus {
-    if (!_specifiers) return;
-    [self CP_updateStatusSpecifiers];
-    [self reloadSpecifierID:@"status" animated:NO];
-    [self reloadSpecifierID:@"toggle" animated:NO];
+    [_card refresh];
+    [self CP_sizeHeader];
 }
 
-// A dot before the status value, in the color of the Control Center button.
+// Used by the report.
+- (NSString *)CP_statusText {
+    switch (CPCurrentState()) {
+        case CPGlyphStatePaused: {
+            NSString *time = CPResumeTime();
+            return time ? [NSString stringWithFormat:@"Paused until %@", time] : @"Paused";
+        }
+        case CPGlyphStateActive: return @"Connected";
+        case CPGlyphStateInactive: return @"Not Connected";
+    }
+}
+
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell = [super tableView:tableView cellForRowAtIndexPath:indexPath];
     PSSpecifier *specifier = [cell respondsToSelector:@selector(specifier)] ? ((PSTableCell *)cell).specifier : nil;
     NSString *identifier = specifier.identifier;
 
-    if ([identifier isEqualToString:@"status"]) {
-        UIColor *color = CPIsPaused() ? CPOrange() : (CPIsConnected() ? CPGreen() : UIColor.tertiaryLabelColor);
-        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 8)];
-        dot.backgroundColor = color;
-        dot.layer.cornerRadius = 4;
-        UIView *holder = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 8)];
-        [holder addSubview:dot];
-        cell.accessoryView = holder;
-    } else if ([identifier isEqualToString:@"reset"]) {
+    if ([identifier isEqualToString:@"reset"]) {
         cell.textLabel.textColor = UIColor.labelColor;
     } else if ([@[@"email", @"source"] containsObject:identifier]) {
         // Rows that leave the page read as regular rows, with a small arrow.
@@ -237,7 +364,6 @@ static UIImage *CPSymbol(NSString *name) {
 - (void)openSource {
     [UIApplication.sharedApplication openURL:[NSURL URLWithString:kCPSourceURL] options:@{} completionHandler:nil];
 }
-
 
 #pragma mark Report
 
@@ -374,6 +500,7 @@ static NSString *CPListDirectory(NSString *dir, NSString *extension) {
     [r appendFormat:@"Status          %@\n", [self CP_statusText]];
     [r appendFormat:@"Raw state       %llu\n", CPReadState()];
     [r appendFormat:@"Connected       %@\n", CPYesNo(CPIsConnected())];
+    [r appendFormat:@"Car             %@\n", CPDisplayCar() ?: @"unknown"];
     CFPreferencesAppSynchronize(kCPPrefsDomain);
     NSArray *keys = CFBridgingRelease(CFPreferencesCopyKeyList(kCPPrefsDomain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
     if (keys.count) {

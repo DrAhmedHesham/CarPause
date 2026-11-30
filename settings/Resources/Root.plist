@@ -9,33 +9,6 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>id</key>
-			<string>statusGroup</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSTitleValueCell</string>
-			<key>id</key>
-			<string>status</string>
-			<key>label</key>
-			<string>Status</string>
-			<key>get</key>
-			<string>statusValue:</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>id</key>
-			<string>toggle</string>
-			<key>label</key>
-			<string>Pause CarPlay</string>
-			<key>action</key>
-			<string>toggleNow</string>
-		</dict>
-
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
 		</dict>
 		<dict>
 			<key>cell</key>
