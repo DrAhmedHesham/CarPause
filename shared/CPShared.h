@@ -53,6 +53,10 @@ static inline BOOL CPIsPaused(void) {
 // state 1 = connected, 0 = not.
 #define kCPConnectedNotification "com.drahmedhesham.carpause.connected"
 
+// carkitd reports each reconnect attempt after a resume:
+// state = (attempt << 16) | number of cars tried.
+#define kCPReconnectNotification "com.drahmedhesham.carpause.reconnect"
+
 static inline int CPConnectedToken(void) {
     static int token = -1;
     static dispatch_once_t once;
