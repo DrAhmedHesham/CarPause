@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.2
+
+- Fixed a SpringBoard crash when tapping the Control Center button.
+- The button now updates as soon as CarPlay connects, disconnects or is paused.
+- The active state is a green wheel, easier to see at a glance.
+- CarPlay now reconnects after a longer pause. On resume, CarPause asks the car to reconnect and retries a few times.
+
 ## 1.2.0
 
 - Redesigned Settings page with a header, live status and a Support section.
