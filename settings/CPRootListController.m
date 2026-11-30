@@ -111,6 +111,7 @@ static UIImage *CPSymbol(NSString *name) {
     NSDictionary<NSString *, UIImage *> *icons = @{
         @"email":  CPRowIcon(UIColor.systemBlueColor, CPSymbol(@"envelope.fill"), 17),
         @"source": CPRowIcon([UIColor colorWithWhite:0.09 alpha:1], github, 17),
+        @"reset":  CPRowIcon(UIColor.systemRedColor, CPSymbol(@"arrow.clockwise"), 16),
     };
     for (PSSpecifier *specifier in _specifiers) {
         UIImage *icon = icons[specifier.identifier];
@@ -203,6 +204,8 @@ static UIImage *CPSymbol(NSString *name) {
         UIView *holder = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 8)];
         [holder addSubview:dot];
         cell.accessoryView = holder;
+    } else if ([identifier isEqualToString:@"reset"]) {
+        cell.textLabel.textColor = UIColor.labelColor;
     } else if ([@[@"email", @"source"] containsObject:identifier]) {
         // Rows that leave the page read as regular rows, with a small arrow.
         cell.textLabel.textColor = UIColor.labelColor;
@@ -219,6 +222,16 @@ static UIImage *CPSymbol(NSString *name) {
 - (void)toggleNow {
     if (!CPIsPaused() && !CPIsConnected()) return;
     notify_post(kCPToggleNotification);
+}
+
+// Clears any pause and restarts carkitd, for when CarPlay will not come back.
+- (void)resetCarPlay {
+    notify_post(kCPResetNotification);
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"CarPlay Reset"
+                                                                   message:@"CarPlay should reconnect in a few seconds."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)openSource {
