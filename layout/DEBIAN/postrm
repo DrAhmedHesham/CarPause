@@ -1,0 +1,9 @@
+#!/bin/sh
+# Restart carkitd on removal so no CarPause hooks are left running and
+# CarPlay is never left paused.
+case "$1" in
+    remove|purge)
+        killall carkitd >/dev/null 2>&1
+        ;;
+esac
+exit 0
