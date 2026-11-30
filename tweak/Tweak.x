@@ -13,6 +13,8 @@
 #import <substrate.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #import "../shared/CPShared.h"
 
 #define CPLog(fmt, ...) NSLog(@"[CarPause] " fmt, ##__VA_ARGS__)
@@ -220,6 +222,32 @@ static void CPReconnect(NSUInteger generation, NSUInteger attempt) {
     });
 }
 
+static void CPCarkitdStateChanged(void);
+
+// carkitd keeps its own timer for an auto resume, so it never depends on
+// SpringBoard being around to tell it the pause is over.
+static dispatch_source_t gCarkitdResumeTimer;
+
+static void CPScheduleCarkitdResume(void) {
+    if (gCarkitdResumeTimer) {
+        dispatch_source_cancel(gCarkitdResumeTimer);
+        gCarkitdResumeTimer = nil;
+    }
+    uint64_t state = CPReadState();
+    if (state == 0 || state == UINT64_MAX || !CPStateIsPaused(state)) return;
+    uint64_t now = (uint64_t)time(NULL);
+    int64_t delay = (int64_t)(state - now) + 1;
+    gCarkitdResumeTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(gCarkitdResumeTimer, dispatch_walltime(NULL, delay * NSEC_PER_SEC), DISPATCH_TIME_FOREVER, NSEC_PER_SEC);
+    dispatch_source_set_event_handler(gCarkitdResumeTimer, ^{
+        CPLog(@"carkitd: pause expired");
+        dispatch_source_cancel(gCarkitdResumeTimer);
+        gCarkitdResumeTimer = nil;
+        CPCarkitdStateChanged();
+    });
+    dispatch_resume(gCarkitdResumeTimer);
+}
+
 static void CPCarkitdStateChanged(void) {
     CRCarKitServiceAgent *agent = gAgent;
     if (!agent) {
@@ -249,6 +277,8 @@ static void CPCarkitdStateChanged(void) {
     } @catch (NSException *e) {
         CPLog(@"carkitd: %@", e);
     }
+
+    CPScheduleCarkitdResume();
 
     NSUInteger generation = ++gReconnectGeneration;
     if (!paused) {
@@ -351,6 +381,22 @@ static void CPResume(NSString *source) {
     CPWriteState(0);
 }
 
+// Restarts carkitd through launchctl, which relaunches it straight away.
+// carkitd runs as mobile in the user domain, so SpringBoard is allowed to.
+static BOOL CPKickstartCarkitd(void) {
+    const char *paths[] = {"/var/jb/usr/bin/launchctl", "/var/jb/bin/launchctl"};
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        if (access(paths[i], X_OK) != 0) continue;
+        char *argv[] = {(char *)paths[i], "kickstart", "-k", "user/foreground/com.apple.carkitd", NULL};
+        pid_t pid;
+        if (posix_spawn(&pid, paths[i], NULL, NULL, argv, NULL) != 0) continue;
+        int status = 0;
+        waitpid(pid, &status, 0);
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return YES;
+    }
+    return NO;
+}
+
 static void CPSetUpSpringBoard(void) {
     // Pick up a pause that outlived a respring, or clear one that expired.
     uint64_t state = CPReadState();
@@ -368,6 +414,17 @@ static void CPSetUpSpringBoard(void) {
     });
     notify_register_dispatch(kCPResumeNotification, &token, dispatch_get_main_queue(), ^(int t) {
         CPResume(@"Control Center");
+    });
+    notify_register_dispatch(kCPResetNotification, &token, dispatch_get_main_queue(), ^(int t) {
+        CPWriteState(0);
+        // Let carkitd see the cleared state before it restarts.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            BOOL restarted = CPKickstartCarkitd();
+            if (!restarted) notify_post(kCPRestartCarkitd);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                CPEvent(@"Reset from Settings, carkitd %@", restarted ? @"restarted" : @"asked to restart");
+            });
+        });
     });
     notify_register_dispatch(kCPConnectedNotification, &token, dispatch_get_main_queue(), ^(int t) {
         CPEvent(@"CarPlay %@", CPIsConnected() ? @"connected" : @"disconnected");
@@ -419,6 +476,16 @@ static void CPHookCarKit(void) {
             int token;
             notify_register_dispatch(kCPStateNotification, &token, dispatch_get_main_queue(), ^(int t) {
                 CPCarkitdStateChanged();
+            });
+            // A pause can outlive a carkitd restart; pick up its resume time.
+            dispatch_async(dispatch_get_main_queue(), ^{
+                CPScheduleCarkitdResume();
+            });
+            // Reset from Settings: exit cleanly and let launchd start a fresh
+            // carkitd, which reconnects to the car the way it does at boot.
+            notify_register_dispatch(kCPRestartCarkitd, &token, dispatch_get_main_queue(), ^(int t) {
+                CPLog(@"carkitd: restarting on request");
+                exit(0);
             });
             return;
         }

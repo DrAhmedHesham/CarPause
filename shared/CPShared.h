@@ -14,6 +14,9 @@
 #define kCPToggleNotification  "com.drahmedhesham.carpause.toggle"
 #define kCPPauseNotification   "com.drahmedhesham.carpause.pause"
 #define kCPResumeNotification  "com.drahmedhesham.carpause.resume"
+// Clears any pause and asks carkitd to restart itself, for when CarPlay is stuck.
+#define kCPResetNotification   "com.drahmedhesham.carpause.reset"
+#define kCPRestartCarkitd      "com.drahmedhesham.carpause.restart-carkitd"
 
 #define kCPPrefsDomain         CFSTR("com.drahmedhesham.carpause")
 #define kCPPrefsChanged        "com.drahmedhesham.carpause.prefs"

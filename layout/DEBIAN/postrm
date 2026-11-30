@@ -1,9 +1,21 @@
 #!/bin/sh
-# Restart carkitd on removal so no CarPause hooks are left running and
-# CarPlay is never left paused.
+# Restart carkitd on removal so no CarPause hooks stay loaded and CarPlay is
+# never left paused.
+restart_carkitd() {
+    for tool in /var/jb/usr/bin/launchctl /var/jb/bin/launchctl; do
+        if [ -x "$tool" ] && "$tool" kickstart -k user/foreground/com.apple.carkitd >/dev/null 2>&1; then
+            return
+        fi
+    done
+    for tool in /var/jb/usr/bin/killall /usr/bin/killall; do
+        if [ -x "$tool" ]; then
+            "$tool" -9 carkitd >/dev/null 2>&1
+            return
+        fi
+    done
+}
+
 case "$1" in
-    remove|purge)
-        killall carkitd >/dev/null 2>&1
-        ;;
+    remove|purge) restart_carkitd ;;
 esac
 exit 0

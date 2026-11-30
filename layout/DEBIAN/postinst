@@ -1,5 +1,20 @@
 #!/bin/sh
-# Restart carkitd so it loads the new CarPause hooks. launchd starts it again
-# on its own, and an active CarPlay session reconnects by itself.
-killall carkitd >/dev/null 2>&1
+# Restart carkitd so it loads the new CarPause hooks. carkitd ignores SIGTERM,
+# so use launchctl kickstart, which kills and relaunches it at once, and fall
+# back to SIGKILL. Full paths, since package managers run this with a short PATH.
+restart_carkitd() {
+    for tool in /var/jb/usr/bin/launchctl /var/jb/bin/launchctl; do
+        if [ -x "$tool" ] && "$tool" kickstart -k user/foreground/com.apple.carkitd >/dev/null 2>&1; then
+            return
+        fi
+    done
+    for tool in /var/jb/usr/bin/killall /usr/bin/killall; do
+        if [ -x "$tool" ]; then
+            "$tool" -9 carkitd >/dev/null 2>&1
+            return
+        fi
+    done
+}
+
+restart_carkitd
 exit 0
