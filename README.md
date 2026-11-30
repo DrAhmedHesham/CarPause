@@ -7,7 +7,7 @@
 <p align="center"><b>Pause CarPlay with one tap.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.2.4-ff9f0a?style=flat-square" alt="version 1.2.4">
+  <img src="https://img.shields.io/badge/version-1.3.0-ff9f0a?style=flat-square" alt="version 1.3.0">
   <img src="https://img.shields.io/badge/iOS-15%2B-111111?style=flat-square&logo=apple&logoColor=white" alt="iOS 15 and later">
   <img src="https://img.shields.io/badge/jailbreak-rootless-0a84ff?style=flat-square" alt="rootless">
   <img src="https://img.shields.io/badge/needs-CCSupport-30d158?style=flat-square" alt="needs CCSupport">
@@ -44,7 +44,8 @@ CarPause gives you a clean pause instead.
 - The "Turn On Wi-Fi to Use Wireless CarPlay" alert is suppressed in `carkitd` while paused
 - Resuming reconnects on its own, even after a long pause, by calling `attemptConnectionWithVehicles:` in `carkitd`
 - Auto resume after 2, 5, 10, 15 or 30 minutes, or only when you tap again, set in Settings, CarPause
-- Settings shows live status, has an Email option that attaches a full report and logs, and an experimental Reset CarPlay Connection that restarts `carkitd`
+- Settings opens on a live status card naming your car, such as "Connected To BMW" or "Paused On BMW", with the right action under it
+- Settings also has an Email option that attaches a full report and logs, and an experimental Reset CarPlay Connection that restarts `carkitd`
 - Other tools can toggle it with the Darwin notification `com.drahmedhesham.carpause.toggle`
 
 ## Install

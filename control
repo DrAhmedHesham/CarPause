@@ -1,6 +1,6 @@
 Package: com.drahmedhesham.carpause
 Name: CarPause
-Version: 1.2.4
+Version: 1.3.0
 Architecture: iphoneos-arm64
 Description: Pause CarPlay with one tap from Control Center, without turning off Wi-Fi or Bluetooth. It stays off until you tap again or the timer runs out.
 Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader, com.opa334.ccsupport

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0
+
+- Redesigned Settings with a status card at the top that shows the current state, the car's name and the one action that fits, updating live
+- The car's name comes from the connected `CRVehicle`, passed from the sandboxed `carkitd` through `notifyd` and remembered for "Last used with"
+- The card and the Control Center button now share one glyph renderer in `CPGlyphs.h`, so they always match
+
 ## 1.2.4
 
 - Fixed updates not restarting `carkitd`, since it ignores SIGTERM, so the install scripts now use `launchctl kickstart -k`
