@@ -39,31 +39,29 @@ CarPause gives you a clean pause instead.
 
 ## Features
 
-- **One button in Control Center** with three states:
-  - **Inactive**: no car connected.
-  - **Active**: CarPlay is connected. Tap to pause.
-  - **Paused**: CarPlay is off. Tap to bring it back.
-- **Ends the CarPlay session** and keeps the car from reconnecting while paused.
-- **No Wi-Fi alert.** "Turn On Wi-Fi to Use Wireless CarPlay" stays quiet while paused.
-- **Everything else stays on.** Wi-Fi, Bluetooth, AirPods and Apple Watch are not touched.
-- **Resumes on its own** after 2, 5, 10, 15 or 30 minutes, or only when you tap again. Set it in Settings, CarPause.
-- **Live status in Settings** showing whether CarPlay is connected, paused, and until when.
-- **Built-in support.** Settings, CarPause, Email sends a report with device details, package versions, hook status, recent events and crash logs attached.
-- **Scriptable.** Other tools can toggle it with the Darwin notification `com.drahmedhesham.carpause.toggle`.
+- One Control Center button with three states: gray when no car is connected, green while CarPlay is live and orange while paused
+- Pausing ends the CarPlay session and keeps the car from reconnecting, with Wi-Fi, Bluetooth, AirPods and Apple Watch left on
+- The "Turn On Wi-Fi to Use Wireless CarPlay" alert is suppressed in `carkitd` while paused
+- Resuming reconnects on its own, even after a long pause, by calling `attemptConnectionWithVehicles:` in `carkitd`
+- Auto resume after 2, 5, 10, 15 or 30 minutes, or only when you tap again, set in Settings, CarPause
+- Settings shows live status and has an Email option that attaches a full report, the event log and recent crash logs
+- Other tools can toggle it with the Darwin notification `com.drahmedhesham.carpause.toggle`
 
 ## Install
 
-1. Install [CCSupport](https://github.com/opa334/CCSupport) if you don't have it.
-2. Download the latest `.deb` from [Releases](https://github.com/DrAhmedHesham/CarPause/releases) and install it with Sileo, Zebra or `dpkg -i`.
-3. Add **CarPause** in Settings, Control Center.
+1. Install [CCSupport](https://github.com/opa334/CCSupport) if you don't have it
+2. Download the latest `.deb` from [Releases](https://github.com/DrAhmedHesham/CarPause/releases) and install it with Sileo, Zebra or `dpkg -i`, then respring
+3. Add CarPause in Settings, Control Center
 
-Requires iOS 15 or later with a rootless jailbreak.
+Requires iOS 15 or later with a rootless jailbreak. `carkitd` restarts on its own after install, update and removal through the package's `postinst` and `postrm` scripts.
 
 ## How it works
 
-CarPause uses the same switch iOS uses when CarPlay is turned off in Screen Time. While paused, CarKit reports CarPlay as not allowed, so `carkitd` cancels the session, turns down new connection requests and stops wireless reconnection. When you resume, the car reconnects by itself.
-
-The pause state is held by the system notification service rather than a file, so the sandboxed daemons can read it. No system setting is changed. The only file CarPause writes is a short event log in `/var/mobile/Library/Logs/CarPause.log`, used for support reports.
+- Pausing hooks `CRIsCarPlayAllowed` and `-[CRCarPlayPreferences isCarPlayAllowed]`, the same switch Screen Time uses, then calls `handleCarPlayAllowedDidChange` so `carkitd` ends the session and turns down new connections
+- Resuming flips the switch back and calls `attemptConnectionWithVehicles:` with the car that was connected, retrying for about 30 seconds until CarPlay is back
+- The button follows CarPlay through `CARSessionStatus` in `carkitd` and updates live through `setGlyphImage:`, since Control Center caches glyphs
+- Pause and connection state live in `notifyd` rather than a file, so sandboxed daemons can read them and no system setting is changed
+- The only file CarPause writes is a short event log at `/var/mobile/Library/Logs/CarPause.log`, used for support reports
 
 ## Building
 
