@@ -17,7 +17,6 @@ static const CGFloat kWheelRadius = 12;
 static const CGFloat kStroke = 2.4;
 
 static UIColor *CPOrange(void) { return [UIColor colorWithRed:1.0 green:0.624 blue:0.039 alpha:1]; }
-static UIColor *CPGreen(void)  { return [UIColor colorWithRed:0.188 green:0.82 blue:0.345 alpha:1]; }
 
 static void CPDrawWheel(CGContextRef ctx, UIColor *color) {
     // Draw opaque inside a transparency layer and fade the layer as a whole,
@@ -62,6 +61,30 @@ static void CPCutCircle(CGContextRef ctx, CGPoint center, CGFloat radius) {
     CGContextRestoreGState(ctx);
 }
 
+// A filled badge in the top right corner with a symbol knocked out of it.
+// Everything is one color, so Control Center can tint it like its own glyphs.
+static void CPDrawBadge(CGContextRef ctx, BOOL pause) {
+    CGPoint center = CGPointMake(27.5, 6.5);
+    CPCutCircle(ctx, center, 7.4);
+    [UIColor.whiteColor setFill];
+    [[UIBezierPath bezierPathWithArcCenter:center radius:6 startAngle:0 endAngle:2 * M_PI clockwise:YES] fill];
+
+    CGContextSaveGState(ctx);
+    CGContextSetBlendMode(ctx, kCGBlendModeClear);
+    if (pause) {
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(center.x - 2.6, center.y - 2.9, 1.9, 5.8) cornerRadius:0.7] fill];
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(center.x + 0.7, center.y - 2.9, 1.9, 5.8) cornerRadius:0.7] fill];
+    } else {
+        UIBezierPath *play = [UIBezierPath bezierPath];
+        [play moveToPoint:CGPointMake(center.x - 1.9, center.y - 3.1)];
+        [play addLineToPoint:CGPointMake(center.x + 3.1, center.y)];
+        [play addLineToPoint:CGPointMake(center.x - 1.9, center.y + 3.1)];
+        [play closePath];
+        [play fill];
+    }
+    CGContextRestoreGState(ctx);
+}
+
 static UIImage *CPGlyph(CPGlyphState state) {
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
     format.opaque = NO;
@@ -72,32 +95,19 @@ static UIImage *CPGlyph(CPGlyphState state) {
             case CPGlyphStateInactive:
                 CPDrawWheel(ctx, [UIColor colorWithWhite:1 alpha:0.45]);
                 break;
-
-            case CPGlyphStateActive: {
-                // Green wheel and dot, so a live connection reads at a glance.
-                CPDrawWheel(ctx, CPGreen());
-                CGPoint dot = CGPointMake(28.5, 5.5);
-                CPCutCircle(ctx, dot, 6);
-                [CPGreen() setFill];
-                [[UIBezierPath bezierPathWithArcCenter:dot radius:4.25 startAngle:0 endAngle:2 * M_PI clockwise:YES] fill];
+            case CPGlyphStateActive:
+                CPDrawWheel(ctx, UIColor.whiteColor);
+                CPDrawBadge(ctx, NO);
                 break;
-            }
-
-            case CPGlyphStatePaused: {
-                CPDrawWheel(ctx, CPOrange());
-                CGPoint badge = CGPointMake(28, 6);
-                CPCutCircle(ctx, badge, 7.2);
-                [CPOrange() setFill];
-                [[UIBezierPath bezierPathWithArcCenter:badge radius:5.8 startAngle:0 endAngle:2 * M_PI clockwise:YES] fill];
-                [UIColor.whiteColor setFill];
-                [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(badge.x - 2.6, badge.y - 2.8, 1.8, 5.6) cornerRadius:0.7] fill];
-                [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(badge.x + 0.8, badge.y - 2.8, 1.8, 5.6) cornerRadius:0.7] fill];
+            case CPGlyphStatePaused:
+                CPDrawWheel(ctx, UIColor.whiteColor);
+                CPDrawBadge(ctx, YES);
                 break;
-            }
         }
     }];
-    // Keep our own colors; Control Center would otherwise tint the glyph.
-    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    // Template, so Control Center tints it the same way as its own glyphs:
+    // white normally and orange while paused.
+    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
 }
 
 @interface CarPauseModule : CCUIToggleModule
