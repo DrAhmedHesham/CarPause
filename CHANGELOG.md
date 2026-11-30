@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.3
+
+- carkitd restarts on install, update and removal, so the new version takes effect without a manual `killall carkitd` and nothing is left behind after uninstalling.
+
 ## 1.2.2
 
 - Fixed a SpringBoard crash when tapping the Control Center button.

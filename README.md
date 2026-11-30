@@ -7,7 +7,7 @@
 <p align="center"><b>Pause CarPlay with one tap.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.2.2-ff9f0a?style=flat-square" alt="version 1.2.2">
+  <img src="https://img.shields.io/badge/version-1.2.3-ff9f0a?style=flat-square" alt="version 1.2.3">
   <img src="https://img.shields.io/badge/iOS-15%2B-111111?style=flat-square&logo=apple&logoColor=white" alt="iOS 15 and later">
   <img src="https://img.shields.io/badge/jailbreak-rootless-0a84ff?style=flat-square" alt="rootless">
   <img src="https://img.shields.io/badge/needs-CCSupport-30d158?style=flat-square" alt="needs CCSupport">
