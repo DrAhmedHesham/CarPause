@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 #import <ControlCenterUIKit/CCUIToggleModule.h>
 #import "../shared/CPShared.h"
 
@@ -108,9 +109,48 @@ static UIImage *CPGlyph(CPGlyphState state) {
 - (void)reconfigureView;
 @end
 
+// The button's view controller, kept so its glyphs can be replaced when the
+// state changes. Control Center creates it through the module, using
+// -contentViewControllerForContext: on iOS 16 and later and
+// -contentViewController before that. Only the one the base class really has
+// is wrapped, so the module never claims a method it cannot back.
+static __weak UIViewController *gButtonController;
+
+static void CPWrapControllerFactory(Class cls) {
+    Class base = class_getSuperclass(cls);
+
+    SEL withContext = NSSelectorFromString(@"contentViewControllerForContext:");
+    Method baseWithContext = class_getInstanceMethod(base, withContext);
+    if (baseWithContext) {
+        id (*original)(id, SEL, id) = (id (*)(id, SEL, id))method_getImplementation(baseWithContext);
+        IMP wrapped = imp_implementationWithBlock(^id(id module, id context) {
+            id controller = original(module, withContext, context);
+            if ([controller isKindOfClass:UIViewController.class]) gButtonController = controller;
+            return controller;
+        });
+        class_addMethod(cls, withContext, wrapped, method_getTypeEncoding(baseWithContext));
+    }
+
+    SEL plain = NSSelectorFromString(@"contentViewController");
+    Method basePlain = class_getInstanceMethod(base, plain);
+    if (basePlain) {
+        id (*original)(id, SEL) = (id (*)(id, SEL))method_getImplementation(basePlain);
+        IMP wrapped = imp_implementationWithBlock(^id(id module) {
+            id controller = original(module, plain);
+            if ([controller isKindOfClass:UIViewController.class]) gButtonController = controller;
+            return controller;
+        });
+        class_addMethod(cls, plain, wrapped, method_getTypeEncoding(basePlain));
+    }
+}
+
 @implementation CarPauseModule {
     int _stateToken;
     int _connectedToken;
+}
+
++ (void)initialize {
+    if (self == CarPauseModule.class) CPWrapControllerFactory(self);
 }
 
 - (instancetype)init {
@@ -137,12 +177,16 @@ static UIImage *CPGlyph(CPGlyphState state) {
 // state alone does not redraw the button. Hand the new images to the button's
 // view controller directly, then let it reconfigure.
 - (void)CP_refresh {
-    [self refreshState];
-    UIViewController *controller = (UIViewController *)self.contentViewController;
-    if (!controller) return;
-    if ([controller respondsToSelector:@selector(setGlyphImage:)]) [controller setGlyphImage:[self iconGlyph]];
-    if ([controller respondsToSelector:@selector(setSelectedGlyphImage:)]) [controller setSelectedGlyphImage:[self selectedIconGlyph]];
-    if ([controller respondsToSelector:@selector(reconfigureView)]) [controller reconfigureView];
+    @try {
+        [self refreshState];
+        UIViewController *controller = gButtonController;
+        if (!controller) return;
+        if ([controller respondsToSelector:@selector(setGlyphImage:)]) [controller setGlyphImage:[self iconGlyph]];
+        if ([controller respondsToSelector:@selector(setSelectedGlyphImage:)]) [controller setSelectedGlyphImage:[self selectedIconGlyph]];
+        if ([controller respondsToSelector:@selector(reconfigureView)]) [controller reconfigureView];
+    } @catch (NSException *e) {
+        NSLog(@"[CarPause] refresh failed: %@", e);
+    }
 }
 
 - (CPGlyphState)CP_state {
