@@ -73,11 +73,12 @@ static UIImage *CPGlyph(CPGlyphState state) {
                 break;
 
             case CPGlyphStateActive: {
-                CPDrawWheel(ctx, UIColor.whiteColor);
+                // Green wheel and dot, so a live connection reads at a glance.
+                CPDrawWheel(ctx, CPGreen());
                 CGPoint dot = CGPointMake(28.5, 5.5);
-                CPCutCircle(ctx, dot, 5.5);
+                CPCutCircle(ctx, dot, 6);
                 [CPGreen() setFill];
-                [[UIBezierPath bezierPathWithArcCenter:dot radius:3.75 startAngle:0 endAngle:2 * M_PI clockwise:YES] fill];
+                [[UIBezierPath bezierPathWithArcCenter:dot radius:4.25 startAngle:0 endAngle:2 * M_PI clockwise:YES] fill];
                 break;
             }
 
@@ -101,6 +102,12 @@ static UIImage *CPGlyph(CPGlyphState state) {
 @interface CarPauseModule : CCUIToggleModule
 @end
 
+@interface UIViewController (CPGlyphs)
+- (void)setGlyphImage:(UIImage *)image;
+- (void)setSelectedGlyphImage:(UIImage *)image;
+- (void)reconfigureView;
+@end
+
 @implementation CarPauseModule {
     int _stateToken;
     int _connectedToken;
@@ -112,10 +119,10 @@ static UIImage *CPGlyph(CPGlyphState state) {
         // Refresh when SpringBoard pauses or auto-resumes, and when the car
         // connects or disconnects.
         notify_register_dispatch(kCPStateNotification, &_stateToken, dispatch_get_main_queue(), ^(int token) {
-            [weakSelf refreshState];
+            [weakSelf CP_refresh];
         });
         notify_register_dispatch(kCPConnectedNotification, &_connectedToken, dispatch_get_main_queue(), ^(int token) {
-            [weakSelf refreshState];
+            [weakSelf CP_refresh];
         });
     }
     return self;
@@ -124,6 +131,18 @@ static UIImage *CPGlyph(CPGlyphState state) {
 - (void)dealloc {
     notify_cancel(_stateToken);
     notify_cancel(_connectedToken);
+}
+
+// Control Center reads the glyph images once and caches them, so a change of
+// state alone does not redraw the button. Hand the new images to the button's
+// view controller directly, then let it reconfigure.
+- (void)CP_refresh {
+    [self refreshState];
+    UIViewController *controller = (UIViewController *)self.contentViewController;
+    if (!controller) return;
+    if ([controller respondsToSelector:@selector(setGlyphImage:)]) [controller setGlyphImage:[self iconGlyph]];
+    if ([controller respondsToSelector:@selector(setSelectedGlyphImage:)]) [controller setSelectedGlyphImage:[self selectedIconGlyph]];
+    if ([controller respondsToSelector:@selector(reconfigureView)]) [controller reconfigureView];
 }
 
 - (CPGlyphState)CP_state {
@@ -155,7 +174,7 @@ static UIImage *CPGlyph(CPGlyphState state) {
     // The button redraws from isSelected once SpringBoard posts the new state.
     if (selected && !CPIsConnected()) {
         // Nothing to pause with no car connected; put the button back.
-        dispatch_async(dispatch_get_main_queue(), ^{ [self refreshState]; });
+        dispatch_async(dispatch_get_main_queue(), ^{ [self CP_refresh]; });
         return;
     }
     notify_post(selected ? kCPPauseNotification : kCPResumeNotification);
