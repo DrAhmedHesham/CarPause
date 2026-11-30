@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.4
+
+- Fixed updates not restarting `carkitd`, since it ignores SIGTERM, so the install scripts now use `launchctl kickstart -k`
+- `carkitd` keeps its own resume timer, so an auto resume always ends the pause and reconnects even if `SpringBoard` misses it
+- New Reset CarPlay Connection option under Experimental, which clears any pause and restarts `carkitd` for a fresh connection
+- The button now shows a play badge while connected and a pause badge while paused, drawn as template glyphs so Control Center tints them correctly
+
 ## 1.2.3
 
 - `carkitd` now restarts after install or update through a `postinst` script, so new hooks load right away

@@ -7,7 +7,7 @@
 <p align="center"><b>Pause CarPlay with one tap.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.2.3-ff9f0a?style=flat-square" alt="version 1.2.3">
+  <img src="https://img.shields.io/badge/version-1.2.4-ff9f0a?style=flat-square" alt="version 1.2.4">
   <img src="https://img.shields.io/badge/iOS-15%2B-111111?style=flat-square&logo=apple&logoColor=white" alt="iOS 15 and later">
   <img src="https://img.shields.io/badge/jailbreak-rootless-0a84ff?style=flat-square" alt="rootless">
   <img src="https://img.shields.io/badge/needs-CCSupport-30d158?style=flat-square" alt="needs CCSupport">
@@ -39,12 +39,12 @@ CarPause gives you a clean pause instead.
 
 ## Features
 
-- One Control Center button with three states: gray when no car is connected, green while CarPlay is live and orange while paused
+- One Control Center button with three states: a dimmed wheel when no car is connected, a play badge while CarPlay is live and an orange pause badge while paused
 - Pausing ends the CarPlay session and keeps the car from reconnecting, with Wi-Fi, Bluetooth, AirPods and Apple Watch left on
 - The "Turn On Wi-Fi to Use Wireless CarPlay" alert is suppressed in `carkitd` while paused
 - Resuming reconnects on its own, even after a long pause, by calling `attemptConnectionWithVehicles:` in `carkitd`
 - Auto resume after 2, 5, 10, 15 or 30 minutes, or only when you tap again, set in Settings, CarPause
-- Settings shows live status and has an Email option that attaches a full report, the event log and recent crash logs
+- Settings shows live status, has an Email option that attaches a full report and logs, and an experimental Reset CarPlay Connection that restarts `carkitd`
 - Other tools can toggle it with the Darwin notification `com.drahmedhesham.carpause.toggle`
 
 ## Install
@@ -53,12 +53,13 @@ CarPause gives you a clean pause instead.
 2. Download the latest `.deb` from [Releases](https://github.com/DrAhmedHesham/CarPause/releases) and install it with Sileo, Zebra or `dpkg -i`, then respring
 3. Add CarPause in Settings, Control Center
 
-Requires iOS 15 or later with a rootless jailbreak. `carkitd` restarts on its own after install, update and removal through the package's `postinst` and `postrm` scripts.
+Requires iOS 15 or later with a rootless jailbreak. `carkitd` restarts on its own after install, update and removal through `launchctl kickstart -k` in the package's `postinst` and `postrm` scripts.
 
 ## How it works
 
 - Pausing hooks `CRIsCarPlayAllowed` and `-[CRCarPlayPreferences isCarPlayAllowed]`, the same switch Screen Time uses, then calls `handleCarPlayAllowedDidChange` so `carkitd` ends the session and turns down new connections
 - Resuming flips the switch back and calls `attemptConnectionWithVehicles:` with the car that was connected, retrying for about 30 seconds until CarPlay is back
+- `carkitd` keeps its own resume timer, so an auto resume never depends on `SpringBoard`
 - The button follows CarPlay through `CARSessionStatus` in `carkitd` and updates live through `setGlyphImage:`, since Control Center caches glyphs
 - Pause and connection state live in `notifyd` rather than a file, so sandboxed daemons can read them and no system setting is changed
 - The only file CarPause writes is a short event log at `/var/mobile/Library/Logs/CarPause.log`, used for support reports
