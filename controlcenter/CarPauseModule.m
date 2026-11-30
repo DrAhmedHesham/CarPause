@@ -98,15 +98,17 @@ static void CPWrapControllerFactory(Class cls) {
     return CPIsConnected() ? CPGlyphStateActive : CPGlyphStateInactive;
 }
 
-// Control Center asks for both glyphs and shows one based on isSelected.
-// Selected means paused; unselected shows active or inactive.
+// Control Center asks for both glyphs but does not always show the selected
+// one: on iOS 16 a selected toggle can draw the normal glyph with the selected
+// tint. Pausing also ends the CarPlay session straight away, so "connected"
+// is already false by then. Both glyphs follow the full state, so the button
+// shows the pause badge whichever one Control Center picks.
 - (UIImage *)iconGlyph {
-    CPGlyphState state = [self CP_state];
-    return CPGlyph(state == CPGlyphStatePaused ? CPGlyphStateInactive : state);
+    return CPGlyph([self CP_state]);
 }
 
 - (UIImage *)selectedIconGlyph {
-    return CPGlyph(CPGlyphStatePaused);
+    return CPGlyph([self CP_state]);
 }
 
 - (UIColor *)selectedColor {
