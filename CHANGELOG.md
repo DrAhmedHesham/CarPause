@@ -2,37 +2,46 @@
 
 ## 1.2.3
 
-- carkitd restarts on install, update and removal, so the new version takes effect without a manual `killall carkitd` and nothing is left behind after uninstalling.
+- `carkitd` now restarts after install or update through a `postinst` script, so new hooks load right away
+- `carkitd` also restarts on removal through a `postrm` script, so no hooks stay loaded and CarPlay is never left paused
 
 ## 1.2.2
 
-- Fixed a SpringBoard crash when tapping the Control Center button.
-- The button now updates as soon as CarPlay connects, disconnects or is paused.
-- The active state is a green wheel, easier to see at a glance.
-- CarPlay now reconnects after a longer pause. On resume, CarPause asks the car to reconnect and retries a few times.
+- Fixed a crash on tap caused by calling `contentViewController`, which doesn't exist on iOS 16, now captured from `contentViewControllerForContext:`
+- CarPlay now reconnects after a long pause by calling `attemptConnectionWithVehicles:` in `carkitd`, retrying for about 30 seconds
+- The Control Center button updates live through `setGlyphImage:`, since Control Center caches glyphs
+- Active state is now a green wheel so a live connection is easy to spot
+
+## 1.2.1
+
+- CarPlay now reconnects after a long pause by calling `attemptConnectionWithVehicles:` in `carkitd`, with retries
+- The Control Center button updates live through `setGlyphImage:`, since Control Center caches glyphs
+- Active state is now a green wheel so a live connection is easy to spot
+- Known issue: tapping the button can crash `SpringBoard` on iOS 16, fixed in 1.2.2
 
 ## 1.2.0
 
-- Redesigned Settings page with a header, live status and a Support section.
-- Email sends a full report with logs and recent crash reports attached.
-- Each part of CarPause records whether its hooks loaded, shown in the report.
-- SpringBoard keeps a short event log of pauses, resumes and CarPlay connections.
+- Redesigned Settings page with live status, read from the shared `notifyd` state
+- Email support through `MFMailComposeViewController`, with the report, event log and crash logs attached
+- Each injected process now records which of its hooks loaded, shown in the report
+- `SpringBoard` keeps a small event log of pauses, resumes and CarPlay connections in `CarPause.log`
 
 ## 1.1.2
 
-- Steering wheel icon for the package, Settings and Control Center.
-- Cleaner wheel shape, and the dimmed state no longer shows darker spots where lines cross.
+- Pause CarPlay from Control Center by hooking `CRIsCarPlayAllowed`, the same switch Screen Time uses, with Wi-Fi and Bluetooth left on
+- Three button states (inactive, active, paused), drawn as centered glyphs with `UIGraphicsImageRenderer`
+- The "Turn On Wi-Fi" alert is suppressed by hooking `_presentReconnectionEnableWiFiAlertForVehicle:` in `carkitd`
+- Auto resume after 2 to 30 minutes, using a `dispatch_walltime` timer in `SpringBoard` that survives sleep
 
 ## 1.1.0
 
-- The Control Center button now has three states: inactive, active and paused.
-- The button shows when CarPlay is connected.
-- Tapping with no car connected does nothing.
+- The Control Center button shows inactive, active and paused, with CarPlay connections tracked through `CARSessionStatus` in `carkitd`
+- Tapping the button with no car connected does nothing
 
 ## 1.0.2
 
-- Fixed a SpringBoard crash when tapping the Control Center button.
+- Fixed a `SpringBoard` crash on tap caused by calling `setSelected:` on `CCUIToggleModule`, which has no implementation of its own
 
 ## 1.0.0
 
-- First release. Pause CarPlay from Control Center, hide the Wi-Fi alert while paused, resume automatically.
+- First release, with pause from Control Center, a hidden "Turn On Wi-Fi" alert while paused and auto resume
