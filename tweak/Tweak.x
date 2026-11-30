@@ -103,13 +103,20 @@ static void CPPublishConnected(BOOL connected) {
     CPLog(@"carkitd: CarPlay %@", connected ? @"connected" : @"disconnected");
 }
 
+static void CPPublishCurrentCar(CRCarKitServiceAgent *agent, BOOL connected);
+
 // Watches carkitd's own CARSessionStatus and republishes it for the
 // Control Center button in SpringBoard.
 @interface CPSessionWatcher : NSObject
 @end
 
 @implementation CPSessionWatcher
-- (void)sessionDidConnect:(id)session { CPPublishConnected(YES); }
+- (void)sessionDidConnect:(id)session {
+    CPPublishConnected(YES);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CPPublishCurrentCar(gAgent, YES);
+    });
+}
 - (void)sessionDidDisconnect:(id)session { CPPublishConnected(NO); }
 @end
 
@@ -124,6 +131,7 @@ static void CPWatchSessions(CRCarKitServiceAgent *agent) {
         [status addSessionObserver:gWatcher];
         BOOL connected = [status respondsToSelector:@selector(currentSession)] && [status currentSession] != nil;
         CPPublishConnected(connected);
+        CPPublishCurrentCar(agent, connected);
         CPMarkHook(CPHookSessionWatcher);
     } @catch (NSException *e) {
         CPLog(@"carkitd: watch failed %@", e);
@@ -186,6 +194,62 @@ static id CPMostRecentPairedVehicle(CRCarKitServiceAgent *agent) {
         }
     }
     return best;
+}
+
+// Publishes a car's name for Settings. The writer keeps its registrations
+// open, since notifyd drops a name's state once nobody holds it.
+static void CPPublishCarName(NSString *car) {
+    static int tokens[kCPCarNameChunks];
+    static BOOL registered;
+    if (!registered) {
+        for (int i = 0; i < kCPCarNameChunks; i++) {
+            char name[96];
+            snprintf(name, sizeof(name), "%s.%d", kCPCarNameNotification, i);
+            if (notify_register_check(name, &tokens[i]) != NOTIFY_STATUS_OK) return;
+        }
+        registered = YES;
+    }
+
+    // Truncate on a character boundary so the UTF-8 stays valid.
+    NSString *trimmed = [car stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+    NSData *data = [trimmed dataUsingEncoding:NSUTF8StringEncoding];
+    while (data.length > kCPCarNameChunks * 8 && trimmed.length) {
+        trimmed = [trimmed substringToIndex:trimmed.length - 1];
+        data = [trimmed dataUsingEncoding:NSUTF8StringEncoding];
+    }
+    char bytes[kCPCarNameChunks * 8] = {0};
+    memcpy(bytes, data.bytes, MIN(data.length, sizeof(bytes)));
+    for (int i = 0; i < kCPCarNameChunks; i++) {
+        uint64_t chunk = 0;
+        memcpy(&chunk, bytes + i * 8, 8);
+        notify_set_state(tokens[i], chunk);
+    }
+    notify_post(kCPCarNameNotification);
+}
+
+static NSString *CPVehicleName(id vehicle) {
+    if (![vehicle respondsToSelector:@selector(vehicleName)]) return nil;
+    id name = [vehicle valueForKey:@"vehicleName"];
+    return [name isKindOfClass:NSString.class] && [name length] ? name : nil;
+}
+
+static NSSet *CPVehiclesOnBluetooth(CRCarKitServiceAgent *agent);
+
+// The car connected over Bluetooth. Only when a CarPlay session has just come
+// up does it fall back to the most recently used car; otherwise it would name
+// any paired car. SpringBoard remembers the last one for when nothing is near.
+static void CPPublishCurrentCar(CRCarKitServiceAgent *agent, BOOL connected) {
+    @try {
+        NSString *name = nil;
+        for (id vehicle in CPVehiclesOnBluetooth(agent)) {
+            name = CPVehicleName(vehicle);
+            if (name) break;
+        }
+        if (!name && connected) name = CPVehicleName(CPMostRecentPairedVehicle(agent));
+        if (name) CPPublishCarName(name);
+    } @catch (NSException *e) {
+        CPLog(@"carkitd: car name failed %@", e);
+    }
 }
 
 static NSSet *CPVehiclesOnBluetooth(CRCarKitServiceAgent *agent) {
@@ -428,6 +492,26 @@ static void CPSetUpSpringBoard(void) {
     });
     notify_register_dispatch(kCPConnectedNotification, &token, dispatch_get_main_queue(), ^(int t) {
         CPEvent(@"CarPlay %@", CPIsConnected() ? @"connected" : @"disconnected");
+    });
+    // Hold the car name open so it survives carkitd restarts, and remember the
+    // connected car for "Last used with" after a reboot.
+    for (int i = 0; i < kCPCarNameChunks; i++) {
+        char name[96];
+        snprintf(name, sizeof(name), "%s.%d", kCPCarNameNotification, i);
+        int held;
+        notify_register_check(name, &held);
+    }
+    void (^rememberCar)(void) = ^{
+        NSString *car = CPReadCarName();
+        if (!car || !CPIsConnected()) return;
+        CFPreferencesSetAppValue(CFSTR("LastCar"), (__bridge CFStringRef)car, kCPPrefsDomain);
+        CFPreferencesAppSynchronize(kCPPrefsDomain);
+    };
+    notify_register_dispatch(kCPCarNameNotification, &token, dispatch_get_main_queue(), ^(int t) {
+        rememberCar();
+    });
+    notify_register_dispatch(kCPConnectedNotification, &token, dispatch_get_main_queue(), ^(int t) {
+        rememberCar();
     });
     notify_register_dispatch(kCPReconnectNotification, &token, dispatch_get_main_queue(), ^(int t) {
         uint64_t value = 0;

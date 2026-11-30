@@ -92,6 +92,27 @@ static inline uint64_t CPReadLoaded(const char *process) {
     return state;
 }
 
+// The connected or last used car's name. carkitd is sandboxed and cannot
+// write files, so the name travels as UTF-8 in eight 8-byte notifyd states.
+#define kCPCarNameNotification "com.drahmedhesham.carpause.car"
+#define kCPCarNameChunks 8
+
+static inline NSString *CPReadCarName(void) {
+    char bytes[kCPCarNameChunks * 8 + 1] = {0};
+    for (int i = 0; i < kCPCarNameChunks; i++) {
+        char name[96];
+        snprintf(name, sizeof(name), "%s.%d", kCPCarNameNotification, i);
+        int token;
+        if (notify_register_check(name, &token) != NOTIFY_STATUS_OK) return nil;
+        uint64_t chunk = 0;
+        notify_get_state(token, &chunk);
+        notify_cancel(token);
+        memcpy(bytes + i * 8, &chunk, 8);
+    }
+    NSString *car = [NSString stringWithUTF8String:bytes];
+    return car.length ? car : nil;
+}
+
 // SpringBoard keeps a short log of what CarPause did, for the debug report.
 #define kCPEventLogPath @"/var/mobile/Library/Logs/CarPause.log"
 
