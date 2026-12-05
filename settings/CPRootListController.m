@@ -5,6 +5,9 @@
 #import <Preferences/PSTableCell.h>
 #include <sys/utsname.h>
 #include <sys/sysctl.h>
+#include <dlfcn.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #import "../shared/CPShared.h"
 #import "../shared/CPGlyphs.h"
 
@@ -42,7 +45,8 @@ static UIImage *CPSymbol(NSString *name) {
 
 static CPGlyphState CPCurrentState(void) {
     if (CPIsPaused()) return CPGlyphStatePaused;
-    return CPIsConnected() ? CPGlyphStateActive : CPGlyphStateInactive;
+    if (CPIsConnected()) return CPGlyphStateActive;
+    return CPIsReconnecting() ? CPGlyphStateReconnecting : CPGlyphStateInactive;
 }
 
 static NSString *CPResumeTime(void) {
@@ -180,9 +184,14 @@ static UIImage *CPStatusTile(CPGlyphState state) {
             action = @"Resume Now";
             break;
         }
+        case CPGlyphStateReconnecting:
+            title = car ? [NSString stringWithFormat:@"Reconnecting To %@", car] : @"Reconnecting";
+            subtitle = @"Trying for up to 10 minutes";
+            break;
         case CPGlyphStateInactive:
             title = @"No Car Right Now";
             subtitle = car ? [NSString stringWithFormat:@"Last used with %@", car] : @"Connect to CarPlay to begin";
+            if (car) action = @"Reconnect Now";
             break;
     }
     _title.text = title;
@@ -208,6 +217,7 @@ static UIImage *CPStatusTile(CPGlyphState state) {
     int _stateToken;
     int _connectedToken;
     int _carToken;
+    int _reconnectingToken;
     UIView *_header;
     CPStatusCard *_card;
 }
@@ -228,6 +238,7 @@ static UIImage *CPStatusTile(CPGlyphState state) {
         @"email":  CPRowIcon(UIColor.systemBlueColor, CPSymbol(@"envelope.fill"), 17),
         @"source": CPRowIcon([UIColor colorWithWhite:0.09 alpha:1], github, 17),
         @"reset":  CPRowIcon(UIColor.systemRedColor, CPSymbol(@"arrow.clockwise"), 16),
+        @"reconnect": CPRowIcon(UIColor.systemGreenColor, CPSymbol(@"car.fill"), 17),
     };
     for (PSSpecifier *specifier in _specifiers) {
         UIImage *icon = icons[specifier.identifier];
@@ -272,6 +283,9 @@ static UIImage *CPStatusTile(CPGlyphState state) {
     notify_register_dispatch(kCPCarNameNotification, &_carToken, dispatch_get_main_queue(), ^(int token) {
         [weakSelf CP_refreshStatus];
     });
+    notify_register_dispatch(kCPReconnectingNotification, &_reconnectingToken, dispatch_get_main_queue(), ^(int token) {
+        [weakSelf CP_refreshStatus];
+    });
 }
 
 // The table header does not size itself, so measure the card for the current
@@ -307,6 +321,7 @@ static UIImage *CPStatusTile(CPGlyphState state) {
     notify_cancel(_stateToken);
     notify_cancel(_connectedToken);
     notify_cancel(_carToken);
+    notify_cancel(_reconnectingToken);
 }
 
 - (void)CP_refreshStatus {
@@ -322,6 +337,7 @@ static UIImage *CPStatusTile(CPGlyphState state) {
             return time ? [NSString stringWithFormat:@"Paused until %@", time] : @"Paused";
         }
         case CPGlyphStateActive: return @"Connected";
+        case CPGlyphStateReconnecting: return @"Reconnecting";
         case CPGlyphStateInactive: return @"Not Connected";
     }
 }
@@ -331,7 +347,7 @@ static UIImage *CPStatusTile(CPGlyphState state) {
     PSSpecifier *specifier = [cell respondsToSelector:@selector(specifier)] ? ((PSTableCell *)cell).specifier : nil;
     NSString *identifier = specifier.identifier;
 
-    if ([identifier isEqualToString:@"reset"]) {
+    if ([identifier isEqualToString:@"reset"] || [identifier isEqualToString:@"reconnect"]) {
         cell.textLabel.textColor = UIColor.labelColor;
     } else if ([@[@"email", @"source"] containsObject:identifier]) {
         // Rows that leave the page read as regular rows, with a small arrow.
@@ -347,8 +363,22 @@ static UIImage *CPStatusTile(CPGlyphState state) {
 #pragma mark Actions
 
 - (void)toggleNow {
-    if (!CPIsPaused() && !CPIsConnected()) return;
+    if (!CPIsPaused() && !CPIsConnected()) {
+        [self reconnectNow];
+        return;
+    }
     notify_post(kCPToggleNotification);
+}
+
+// Runs the whole reconnect sequence again: tell the car CarPlay is available,
+// restart its Bluetooth link if needed, and keep trying for ten minutes.
+- (void)reconnectNow {
+    if (CPIsConnected()) return;
+    if (CPIsPaused()) {
+        notify_post(kCPResumeNotification);
+        return;
+    }
+    notify_post(kCPReconnectNowNotification);
 }
 
 // Clears any pause and restarts carkitd, for when CarPlay will not come back.
@@ -408,6 +438,60 @@ static NSDictionary<NSString *, NSString *> *CPPackageVersions(NSArray<NSString 
     return versions;
 }
 
+static NSString *CPDescribeReconnect(uint64_t value) {
+    if (!value) return @"none";
+    NSMutableArray *parts = [NSMutableArray arrayWithObject:[NSString stringWithFormat:@"attempt %u, %u car(s) tried, Bluetooth %u, iAP2 %u",
+        CPReconnectAttempt(value), CPReconnectTried(value), CPReconnectOnBT(value), CPReconnectOnIAP(value)]];
+    if (value & kCPReconnectGaveUp) [parts addObject:@"gave up"];
+    if (value & kCPReconnectManual) [parts addObject:@"by hand"];
+    if (value & kCPReconnectCarCalled) [parts addObject:@"car came back"];
+    if (value & kCPReconnectBluetooth) [parts addObject:@"Bluetooth restarted"];
+    if (value & kCPReconnectCallWait) [parts addObject:@"call"];
+    if (value & kCPReconnectWiFiAsked) [parts addObject:@"asked for Wi-Fi"];
+    return [parts componentsJoinedByString:@", "];
+}
+
+// Bluetooth power and connected devices, from BluetoothManager.framework.
+static NSString *CPBluetoothState(void) {
+    dlopen("/System/Library/PrivateFrameworks/BluetoothManager.framework/BluetoothManager", RTLD_LAZY);
+    Class cls = NSClassFromString(@"BluetoothManager");
+    if (![cls respondsToSelector:@selector(sharedInstance)]) return @"unknown";
+    @try {
+        id manager = [cls performSelector:@selector(sharedInstance)];
+        BOOL on = [manager respondsToSelector:@selector(powered)] && [[manager valueForKey:@"powered"] boolValue];
+        if (!on) return @"off";
+        NSMutableArray *names = [NSMutableArray array];
+        if ([manager respondsToSelector:@selector(connectedDevices)]) {
+            for (id device in [manager valueForKey:@"connectedDevices"]) {
+                id name = [device respondsToSelector:@selector(name)] ? [device valueForKey:@"name"] : nil;
+                if ([name isKindOfClass:NSString.class]) [names addObject:name];
+            }
+        }
+        return names.count ? [NSString stringWithFormat:@"on, connected to %@", [names componentsJoinedByString:@", "]] : @"on, nothing connected";
+    } @catch (NSException *e) {
+        return @"unknown";
+    }
+}
+
+// Whether the Wi-Fi interface has an address. Wireless CarPlay runs over the
+// car's own Wi-Fi network, so this shows if the phone ever joined it.
+static NSString *CPWiFiState(void) {
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) != 0) return @"unknown";
+    BOOL up = NO, v4 = NO, v6 = NO;
+    for (struct ifaddrs *i = list; i; i = i->ifa_next) {
+        if (!i->ifa_name || strcmp(i->ifa_name, "en0") != 0) continue;
+        if (i->ifa_flags & IFF_UP) up = YES;
+        if (!i->ifa_addr) continue;
+        if (i->ifa_addr->sa_family == AF_INET) v4 = YES;
+        if (i->ifa_addr->sa_family == AF_INET6) v6 = YES;
+    }
+    freeifaddrs(list);
+    if (!up) return @"off";
+    if (v4) return @"on, joined a network";
+    return v6 ? @"on, link only, no network joined" : @"on, no address";
+}
+
 static NSString *CPHookLine(const char *process) {
     uint64_t state = CPReadLoaded(process);
     if (state == 0) return [NSString stringWithFormat:@"%-14s not loaded", process];
@@ -420,6 +504,7 @@ static NSString *CPHookLine(const char *process) {
     if (flags & CPHookServiceAgentClass) [parts addObject:@"CRCarKitServiceAgent"];
     if (flags & CPHookAgentCaptured)     [parts addObject:@"agent"];
     if (flags & CPHookSessionWatcher)    [parts addObject:@"session watcher"];
+    if (flags & CPHookCarCallbacks)      [parts addObject:@"car callbacks"];
     return [NSString stringWithFormat:@"%-14s loaded %@ [%@]", process,
             [CPDateFormatter() stringFromDate:when], parts.count ? [parts componentsJoinedByString:@", "] : @"no hooks"];
 }
@@ -501,6 +586,10 @@ static NSString *CPListDirectory(NSString *dir, NSString *extension) {
     [r appendFormat:@"Raw state       %llu\n", CPReadState()];
     [r appendFormat:@"Connected       %@\n", CPYesNo(CPIsConnected())];
     [r appendFormat:@"Car             %@\n", CPDisplayCar() ?: @"unknown"];
+    [r appendFormat:@"Reconnecting    %@\n", CPYesNo(CPIsReconnecting())];
+    [r appendFormat:@"Last reconnect  %@\n", CPDescribeReconnect(CPReadNamedState(kCPReconnectNotification))];
+    [r appendFormat:@"Bluetooth       %@\n", CPBluetoothState()];
+    [r appendFormat:@"Wi-Fi           %@\n", CPWiFiState()];
     CFPreferencesAppSynchronize(kCPPrefsDomain);
     NSArray *keys = CFBridgingRelease(CFPreferencesCopyKeyList(kCPPrefsDomain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
     if (keys.count) {

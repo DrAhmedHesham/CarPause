@@ -9,6 +9,13 @@ typedef NS_ENUM(NSInteger, CPGlyphState) {
     CPGlyphStateInactive,   // no CarPlay session
     CPGlyphStateActive,     // CarPlay connected
     CPGlyphStatePaused,
+    CPGlyphStateReconnecting, // resumed, carkitd still bringing CarPlay back
+};
+
+typedef NS_ENUM(NSInteger, CPBadge) {
+    CPBadgePlay,
+    CPBadgePause,
+    CPBadgeWaiting,
 };
 
 // The glyph is drawn on a square canvas with the wheel at its exact center,
@@ -65,7 +72,7 @@ static inline void CPCutCircle(CGContextRef ctx, CGPoint center, CGFloat radius)
 
 // A filled badge in the top right corner with a symbol knocked out of it.
 // Everything is one color, so Control Center can tint it like its own glyphs.
-static inline void CPDrawBadge(CGContextRef ctx, BOOL pause) {
+static inline void CPDrawBadge(CGContextRef ctx, CPBadge badge) {
     CGPoint center = CGPointMake(27.5, 6.5);
     CPCutCircle(ctx, center, 7.4);
     [UIColor.whiteColor setFill];
@@ -73,7 +80,12 @@ static inline void CPDrawBadge(CGContextRef ctx, BOOL pause) {
 
     CGContextSaveGState(ctx);
     CGContextSetBlendMode(ctx, kCGBlendModeClear);
-    if (pause) {
+    if (badge == CPBadgeWaiting) {
+        // Three dots, for "still trying".
+        for (int i = -1; i <= 1; i++) {
+            [[UIBezierPath bezierPathWithArcCenter:CGPointMake(center.x + i * 2.9, center.y) radius:1.15 startAngle:0 endAngle:2 * M_PI clockwise:YES] fill];
+        }
+    } else if (badge == CPBadgePause) {
         [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(center.x - 2.6, center.y - 2.9, 1.9, 5.8) cornerRadius:0.7] fill];
         [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(center.x + 0.7, center.y - 2.9, 1.9, 5.8) cornerRadius:0.7] fill];
     } else {
@@ -99,11 +111,15 @@ static inline UIImage *CPGlyph(CPGlyphState state) {
                 break;
             case CPGlyphStateActive:
                 CPDrawWheel(ctx, UIColor.whiteColor);
-                CPDrawBadge(ctx, NO);
+                CPDrawBadge(ctx, CPBadgePlay);
                 break;
             case CPGlyphStatePaused:
                 CPDrawWheel(ctx, UIColor.whiteColor);
-                CPDrawBadge(ctx, YES);
+                CPDrawBadge(ctx, CPBadgePause);
+                break;
+            case CPGlyphStateReconnecting:
+                CPDrawWheel(ctx, [UIColor colorWithWhite:1 alpha:0.7]);
+                CPDrawBadge(ctx, CPBadgeWaiting);
                 break;
         }
     }];

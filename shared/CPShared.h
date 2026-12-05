@@ -57,9 +57,49 @@ static inline BOOL CPIsPaused(void) {
 #define kCPConnectedNotification "com.drahmedhesham.carpause.connected"
 
 // carkitd reports each reconnect attempt after a resume:
-// state = (attempt << 16) | 0x8000 if it restarted Bluetooth | cars tried.
+//   bits  0-7   cars tried
+//   bits  8-15  paired cars on Bluetooth
+//   bits 16-23  cars with a live iAP2 link
+//   bits 32-47  attempt number
+//   plus the flags below.
 #define kCPReconnectNotification "com.drahmedhesham.carpause.reconnect"
-#define kCPReconnectBluetooth 0x8000ULL
+#define kCPReconnectBluetooth    (1ULL << 24)  // restarted the car's Bluetooth link
+#define kCPReconnectWiFiAsked    (1ULL << 25)  // the car was asked for its Wi-Fi details
+#define kCPReconnectCarCalled    (1ULL << 26)  // run because the car came back on Bluetooth or iAP2
+#define kCPReconnectGaveUp       (1ULL << 27)  // the retry window ended without CarPlay
+#define kCPReconnectManual       (1ULL << 28)  // started from Reconnect Now
+#define kCPReconnectCallWait     (1ULL << 29)  // Bluetooth restart skipped for a phone call
+
+static inline uint64_t CPReconnectPack(unsigned attempt, unsigned tried, unsigned bluetooth, unsigned iap, uint64_t flags) {
+    return ((uint64_t)(attempt & 0xffff) << 32) | ((uint64_t)MIN(iap, 255u) << 16) |
+           ((uint64_t)MIN(bluetooth, 255u) << 8) | MIN(tried, 255u) | flags;
+}
+#define CPReconnectAttempt(v)   ((unsigned)(((v) >> 32) & 0xffff))
+#define CPReconnectTried(v)     ((unsigned)((v) & 0xff))
+#define CPReconnectOnBT(v)      ((unsigned)(((v) >> 8) & 0xff))
+#define CPReconnectOnIAP(v)     ((unsigned)(((v) >> 16) & 0xff))
+
+// 1 while carkitd is still trying to bring CarPlay back after a resume.
+#define kCPReconnectingNotification "com.drahmedhesham.carpause.reconnecting"
+// Asks carkitd to run the whole reconnect sequence again.
+#define kCPReconnectNowNotification "com.drahmedhesham.carpause.reconnect-now"
+// carkitd saved the car to bring back; its name is in the car name state.
+#define kCPPausedCarNotification    "com.drahmedhesham.carpause.paused-car"
+// carkitd saw no car on Bluetooth for a while during an open-ended pause.
+#define kCPLeftCarNotification      "com.drahmedhesham.carpause.left-car"
+
+static inline uint64_t CPReadNamedState(const char *name) {
+    int token;
+    if (notify_register_check(name, &token) != NOTIFY_STATUS_OK) return 0;
+    uint64_t state = 0;
+    notify_get_state(token, &state);
+    notify_cancel(token);
+    return state;
+}
+
+static inline BOOL CPIsReconnecting(void) {
+    return CPReadNamedState(kCPReconnectingNotification) != 0;
+}
 
 static inline int CPConnectedToken(void) {
     static int token = -1;
@@ -80,6 +120,7 @@ enum {
     CPHookAgentCaptured     = 1 << 3,  // carkitd service agent found
     CPHookSessionWatcher    = 1 << 4,  // watching CarPlay sessions
     CPHookSpringBoard       = 1 << 5,  // SpringBoard controller running
+    CPHookCarCallbacks      = 1 << 6,  // told when the car comes back on Bluetooth or iAP2
 };
 
 static inline uint64_t CPReadLoaded(const char *process) {

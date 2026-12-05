@@ -64,6 +64,16 @@
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>id</key>
+			<string>reconnect</string>
+			<key>label</key>
+			<string>Reconnect Now</string>
+			<key>action</key>
+			<string>reconnectNow</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>id</key>
 			<string>reset</string>
 			<key>label</key>
 			<string>Reset CarPlay Connection</string>

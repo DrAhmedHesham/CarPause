@@ -51,6 +51,7 @@ static void CPWrapControllerFactory(Class cls) {
 @implementation CarPauseModule {
     int _stateToken;
     int _connectedToken;
+    int _reconnectingToken;
 }
 
 + (void)initialize {
@@ -68,6 +69,9 @@ static void CPWrapControllerFactory(Class cls) {
         notify_register_dispatch(kCPConnectedNotification, &_connectedToken, dispatch_get_main_queue(), ^(int token) {
             [weakSelf CP_refresh];
         });
+        notify_register_dispatch(kCPReconnectingNotification, &_reconnectingToken, dispatch_get_main_queue(), ^(int token) {
+            [weakSelf CP_refresh];
+        });
     }
     return self;
 }
@@ -75,6 +79,7 @@ static void CPWrapControllerFactory(Class cls) {
 - (void)dealloc {
     notify_cancel(_stateToken);
     notify_cancel(_connectedToken);
+    notify_cancel(_reconnectingToken);
 }
 
 // Control Center reads the glyph images once and caches them, so a change of
@@ -95,7 +100,8 @@ static void CPWrapControllerFactory(Class cls) {
 
 - (CPGlyphState)CP_state {
     if (CPIsPaused()) return CPGlyphStatePaused;
-    return CPIsConnected() ? CPGlyphStateActive : CPGlyphStateInactive;
+    if (CPIsConnected()) return CPGlyphStateActive;
+    return CPIsReconnecting() ? CPGlyphStateReconnecting : CPGlyphStateInactive;
 }
 
 // Control Center asks for both glyphs but does not always show the selected
@@ -123,7 +129,9 @@ static void CPWrapControllerFactory(Class cls) {
     // CCUIToggleModule has no setSelected: of its own, so never call super.
     // The button redraws from isSelected once SpringBoard posts the new state.
     if (selected && !CPIsConnected()) {
-        // Nothing to pause with no car connected; put the button back.
+        // Nothing to pause with no car connected. A tap then means "bring
+        // CarPlay back": run the reconnect sequence and put the button back.
+        notify_post(kCPReconnectNowNotification);
         dispatch_async(dispatch_get_main_queue(), ^{ [self CP_refresh]; });
         return;
     }
