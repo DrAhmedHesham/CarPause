@@ -527,6 +527,7 @@ static void CPInstallCarCallbacks(void) {
 static const NSTimeInterval kCPLeftCarAfter = 300;
 static dispatch_source_t gLeftCarTimer;
 static CFAbsoluteTime gNoCarSince;
+static BOOL gLeftCar;
 
 static void CPStopLeftCarWatch(void) {
     if (gLeftCarTimer) dispatch_source_cancel(gLeftCarTimer);
@@ -553,6 +554,7 @@ static void CPStartLeftCarWatch(void) {
         if (now - gNoCarSince < kCPLeftCarAfter) return;
         CPLog(@"carkitd: no car on Bluetooth for %.0f s, ending the pause", now - gNoCarSince);
         CPStopLeftCarWatch();
+        gLeftCar = YES;
         notify_post(kCPLeftCarNotification);
     });
     dispatch_resume(gLeftCarTimer);
@@ -637,10 +639,15 @@ static void CPCarkitdStateChanged(void) {
     if (paused) {
         ++gReconnectGeneration;
         CPReconnectFinished();
+    } else if (wasPaused && gLeftCar) {
+        // Ended because the car is gone: nothing to call back. The car finds
+        // the phone by itself on the next drive.
+        CPLog(@"carkitd: pause ended after leaving the car, not reconnecting");
     } else if (wasPaused && !gConnected) {
         // Give the allowed-changed handling a moment to settle first.
         CPStartReconnect(0, 1.5);
     }
+    if (!paused) gLeftCar = NO;
 }
 
 #pragma mark - SpringBoard
