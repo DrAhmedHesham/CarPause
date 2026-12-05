@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.2
+
+- Fixed CarPlay not coming back after a long pause, since `carkitd` now keeps trying for up to 10 minutes instead of about one, every 45 seconds after the first few tries
+- `carkitd` also tries again each time the car comes back on its own, hooked through `handleDidConnectBluetoothAddress:reply:` and `handleDidConnectMessagingToVehicles:`
+- The car's Bluetooth link is restarted three times across the window instead of once, still never during a phone call
+- Only the car CarPlay was connected to when you paused is brought back, so a second paired car is no longer tried by mistake
+- New Reconnect Now in Settings, on the status card and in the Control Center button when no car is connected, which runs the whole sequence again
+- The Control Center button and the status card show a Reconnecting state with a dotted badge while `carkitd` is still trying
+- An alert says when CarPlay did not come back after 10 minutes, with a Try Again button, shown only while a car is still on Bluetooth
+- Fixed pausing leaving the volume muted, since `SpringBoard` now notes the volume through `AVSystemController` and sets it back if it drops to zero, capped at half on the new output
+- An auto resume that runs out during a phone call now waits for the call to end, checked through `CXCallObserver`
+- A pause set to Never now ends once no car has been on Bluetooth for 5 minutes, so the next drive doesn't start with CarPlay blocked
+- The report now shows the reconnect state, the last attempt, Bluetooth devices and Wi-Fi, and each attempt in the event log says what was on Bluetooth and iAP2 and whether the car was asked for its Wi-Fi details
+
 ## 1.3.1
 
 - Fixed CarPlay not coming back after an auto resume, since the car stops listening after a few minutes, so `carkitd` now restarts the car's Bluetooth link through `CRBluetoothManager` when the first `attemptConnectionWithVehicles:` call doesn't bring a session up
