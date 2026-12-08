@@ -7,7 +7,7 @@
 <p align="center"><b>Pause CarPlay with one tap.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.3.2-ff9f0a?style=flat-square" alt="version 1.3.2">
+  <img src="https://img.shields.io/badge/version-1.3.3-ff9f0a?style=flat-square" alt="version 1.3.3">
   <img src="https://img.shields.io/badge/iOS-15%2B-111111?style=flat-square&logo=apple&logoColor=white" alt="iOS 15 and later">
   <img src="https://img.shields.io/badge/jailbreak-rootless-0a84ff?style=flat-square" alt="rootless">
   <img src="https://img.shields.io/badge/needs-CCSupport-30d158?style=flat-square" alt="needs CCSupport">
@@ -61,6 +61,7 @@ Requires iOS 15 or later with a rootless jailbreak. `carkitd` restarts on its ow
 ## How it works
 
 - Pausing hooks `CRIsCarPlayAllowed` and `-[CRCarPlayPreferences isCarPlayAllowed]`, the same switch Screen Time uses, then calls `handleCarPlayAllowedDidChange` so `carkitd` ends the session and turns down new connections
+- The connected car is matched to the CarPlay session by its MFi certificate serial or name and remembered by its `CRVehicle` identifier
 - Resuming flips the switch back and calls `attemptConnectionWithVehicles:` with the car that was connected, then restarts that car's Bluetooth link through `CRBluetoothManager` if no session is up after a few seconds, retrying for up to 10 minutes and again whenever `carkitd` sees the car come back on Bluetooth or iAP2
 - `carkitd` keeps its own resume timer, so an auto resume never depends on `SpringBoard`
 - The button follows CarPlay through `CARSessionStatus` in `carkitd` and updates live through `setGlyphImage:`, since Control Center caches glyphs

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.3
+
+- Fixed CarPause saving the wrong car when you paused, which made every reconnect call that car instead of yours, so the car is now matched to the live CarPlay session through its MFi certificate serial or name, then Bluetooth or iAP2
+- When no car can be matched, nothing is guessed, and a reconnect calls every car in reach instead of one picked at random
+- The matched car is remembered by its `CRVehicle` identifier in `notifyd` and preferences, so it survives a `carkitd` restart, a respring and a reboot
+- Fixed Reconnect Now and the Control Center button refusing to run with "no car nearby", since that's exactly when the car's Bluetooth link needs bringing back
+- Fixed pausing again before CarPlay came back replacing the saved car with a guess, so it now keeps the car from the first pause
+- Taps within a second of each other now count as one, so quick taps never leave `carkitd` between pausing and resuming
+- Reset CarPlay Connection now starts a reconnect once the new `carkitd` is ready, instead of waiting for the car
+- If a car comes back on Bluetooth and CarPlay doesn't start within 15 seconds, `carkitd` now nudges it the same way a resume does
+- A pause set to Never now ends after 10 minutes with no car on Bluetooth or iAP2, instead of 5 minutes based on Bluetooth alone
+- The event log now says which car was saved and how it was matched
+
 ## 1.3.2
 
 - Fixed CarPlay not coming back after a long pause, since `carkitd` now keeps trying for up to 10 minutes instead of about one, every 45 seconds after the first few tries
