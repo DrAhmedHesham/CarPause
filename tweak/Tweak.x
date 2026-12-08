@@ -98,6 +98,7 @@ static __weak CRCarKitServiceAgent *gAgent;
 @end
 
 static volatile BOOL gConnected;
+static __weak id gLiveSession;  // the session carkitd last reported connected
 
 static void CPPublishConnected(BOOL connected) {
     gConnected = connected;
@@ -113,6 +114,8 @@ static void CPPublishConnected(BOOL connected) {
 
 static void CPPublishCurrentCar(CRCarKitServiceAgent *agent, BOOL connected);
 static void CPSetReconnecting(BOOL reconnecting);
+static BOOL gPendingReconnect;
+static void CPManualReconnect(void);
 
 // Watches carkitd's own CARSessionStatus and republishes it for the
 // Control Center button in SpringBoard.
@@ -121,6 +124,7 @@ static void CPSetReconnecting(BOOL reconnecting);
 
 @implementation CPSessionWatcher
 - (void)sessionDidConnect:(id)session {
+    gLiveSession = session;
     CPPublishConnected(YES);
     dispatch_async(dispatch_get_main_queue(), ^{
         CPSetReconnecting(NO);
@@ -132,7 +136,10 @@ static void CPSetReconnecting(BOOL reconnecting);
         if (gConnected) CPPublishCurrentCar(gAgent, YES);
     });
 }
-- (void)sessionDidDisconnect:(id)session { CPPublishConnected(NO); }
+- (void)sessionDidDisconnect:(id)session {
+    gLiveSession = nil;
+    CPPublishConnected(NO);
+}
 @end
 
 static CPSessionWatcher *gWatcher;
@@ -159,6 +166,11 @@ static void CPWatchSessions(CRCarKitServiceAgent *agent) {
     id agent = %orig;
     gAgent = agent;
     if (agent) CPMarkHook(CPHookAgentCaptured);
+    if (agent && gPendingReconnect) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if (gPendingReconnect) CPManualReconnect();
+        });
+    }
     // carkitd starts with no session, so clear anything left from before.
     CPPublishConnected(NO);
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -192,10 +204,9 @@ static void CPWatchSessions(CRCarKitServiceAgent *agent) {
 //    and then every 45 seconds, plus one each time the car comes back on
 //    Bluetooth or iAP2 by itself.
 //
-// Only the car CarPlay was connected to when it was paused is tried.
+// The car CarPlay was connected to when it was paused is tried, plus any car
+// that is on Bluetooth right now.
 
-static NSSet *gPausedVehicles;
-static id gSessionVehicle;
 static NSUInteger gReconnectGeneration;
 static NSUInteger gReconnectAttempt;
 static CFAbsoluteTime gReconnectStart;
@@ -230,49 +241,183 @@ static void CPSetReconnecting(BOOL reconnecting) {
     CPHoldState(kCPReconnectingNotification, &token, reconnecting ? 1 : 0);
 }
 
-static NSDate *CPLastConnected(id vehicle) {
-    if (![vehicle respondsToSelector:@selector(lastConnectedDate)]) return nil;
-    id date = [vehicle valueForKey:@"lastConnectedDate"];
-    return [date isKindOfClass:NSDate.class] ? date : nil;
-}
+#pragma mark Which car
 
-static id CPNewestVehicle(id<NSFastEnumeration> vehicles, BOOL pairedOnly) {
-    id best = nil;
-    NSDate *bestDate = nil;
-    for (id vehicle in vehicles) {
-        if (pairedOnly && [vehicle respondsToSelector:@selector(isPaired)] && ![[vehicle valueForKey:@"paired"] boolValue]) continue;
-        NSDate *date = CPLastConnected(vehicle);
-        if (!best || (date && (!bestDate || [date compare:bestDate] == NSOrderedDescending))) {
-            best = vehicle;
-            bestDate = date;
-        }
+// Knowing the right car is what everything else rests on: reconnecting calls
+// a specific car, and the wrong one never answers. 1.3.2 guessed from
+// Bluetooth and the last connected date and, with neither available during
+// wireless CarPlay, picked whichever paired car came first.
+//
+// Now the car is matched to the live CarPlay session, by its MFi certificate
+// serial or its name, then by Bluetooth or iAP2, and remembered by its
+// CRVehicle identifier. SpringBoard keeps that identifier in notifyd and in
+// preferences, so it survives a carkitd restart, a respring and a reboot.
+// When nothing matches, nothing is guessed.
+
+static id gSavedCar;          // the car to bring back
+static CPCarMatch gSavedHow;  // how it was found
+
+static NSArray *CPStoredVehicles(CRCarKitServiceAgent *agent) {
+    @try {
+        id store = [agent respondsToSelector:@selector(vehicleStore)] ? [agent vehicleStore] : nil;
+        if (![store respondsToSelector:@selector(allStoredVehicles)]) return @[];
+        id all = [store performSelector:@selector(allStoredVehicles)];
+        if ([all isKindOfClass:NSSet.class]) return [all allObjects];
+        return [all isKindOfClass:NSArray.class] ? all : @[];
+    } @catch (NSException *e) {
+        return @[];
     }
-    return best;
 }
 
-static id CPMostRecentPairedVehicle(CRCarKitServiceAgent *agent) {
-    id store = [agent respondsToSelector:@selector(vehicleStore)] ? [agent vehicleStore] : nil;
-    if (![store respondsToSelector:@selector(allStoredVehicles)]) return nil;
-    return CPNewestVehicle([store performSelector:@selector(allStoredVehicles)], YES);
+static id CPValue(id object, NSString *key) {
+    if (!object || ![object respondsToSelector:NSSelectorFromString(key)]) return nil;
+    @try {
+        return [object valueForKey:key];
+    } @catch (NSException *e) {
+        return nil;
+    }
 }
 
-// The car a CarPlay session is running with: the car on Bluetooth that
-// connected last, or the most recently used car when none is on Bluetooth.
-static id CPSessionCar(CRCarKitServiceAgent *agent) {
-    id car = CPNewestVehicle(CPVehiclesOnBluetooth(agent), NO);
-    return car ?: CPMostRecentPairedVehicle(agent);
+static BOOL CPGetVehicleID(id vehicle, uuid_t out) {
+    id identifier = CPValue(vehicle, @"identifier");
+    if ([identifier isKindOfClass:NSString.class]) identifier = [[NSUUID alloc] initWithUUIDString:identifier];
+    if (![identifier isKindOfClass:NSUUID.class]) return NO;
+    [(NSUUID *)identifier getUUIDBytes:out];
+    return YES;
+}
+
+static NSString *CPVehicleAddress(id vehicle) {
+    id address = CPValue(vehicle, @"bluetoothAddress");
+    return [address isKindOfClass:NSString.class] && [address length] ? [address uppercaseString] : nil;
+}
+
+static NSData *CPCertificate(id object) {
+    for (NSString *key in @[@"certificateSerialNumber", @"MFiCertificateSerialNumber", @"certificateSerial"]) {
+        id value = CPValue(object, key);
+        if ([value isKindOfClass:NSData.class] && [value length]) return value;
+    }
+    return nil;
+}
+
+static NSString *CPNormalName(NSString *name) {
+    if (![name isKindOfClass:NSString.class]) return nil;
+    name = [[name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    return name.length ? name : nil;
+}
+
+// Addresses of every Bluetooth device connected right now.
+static NSSet *CPConnectedAddresses(CRCarKitServiceAgent *agent) {
+    @try {
+        id bluetooth = [agent respondsToSelector:@selector(bluetoothManager)] ? [agent bluetoothManager] : nil;
+        id addresses = CPValue(bluetooth, @"connectedBluetoothAddresses");
+        NSMutableSet *set = [NSMutableSet set];
+        if ([addresses conformsToProtocol:@protocol(NSFastEnumeration)]) {
+            for (id address in addresses) {
+                if ([address isKindOfClass:NSString.class]) [set addObject:[address uppercaseString]];
+            }
+        }
+        return set;
+    } @catch (NSException *e) {
+        return [NSSet set];
+    }
+}
+
+// The cars carkitd has a live iAP2 link with.
+static NSArray *CPMessagingVehicles(CRCarKitServiceAgent *agent) {
+    id connector = CPValue(agent, @"messagingConnector");
+    id vehicles = CPValue(connector, @"connectedVehicles");
+    if ([vehicles isKindOfClass:NSSet.class]) return [vehicles allObjects];
+    return [vehicles isKindOfClass:NSArray.class] ? vehicles : @[];
+}
+
+// Finds the stored car a CarPlay session or an iAP2 link belongs to.
+static id CPStoredMatch(CRCarKitServiceAgent *agent, id thing, BOOL byName) {
+    NSData *certificate = CPCertificate(thing);
+    NSString *name = nil;
+    if (byName) {
+        name = CPNormalName(CPValue(thing, @"vehicleName")) ?: CPNormalName(CPValue(thing, @"name"));
+        if (!name) name = CPNormalName(CPValue(CPValue(thing, @"configuration"), @"name"));
+    }
+    NSString *address = CPVehicleAddress(thing);
+    for (id vehicle in CPStoredVehicles(agent)) {
+        if (certificate && [CPCertificate(vehicle) isEqualToData:certificate]) return vehicle;
+    }
+    for (id vehicle in CPStoredVehicles(agent)) {
+        if (address && [CPVehicleAddress(vehicle) isEqualToString:address]) return vehicle;
+    }
+    if (name) {
+        id found = nil;
+        for (id vehicle in CPStoredVehicles(agent)) {
+            if (![CPNormalName(CPVehicleName(vehicle)) isEqualToString:name]) continue;
+            if (found) return nil;  // two cars with that name: no way to tell
+            found = vehicle;
+        }
+        return found;
+    }
+    return nil;
+}
+
+// The car stored under the identifier SpringBoard remembers.
+static id CPRememberedCar(CRCarKitServiceAgent *agent) {
+    uuid_t wanted;
+    if (!CPReadCarID(wanted)) return nil;
+    for (id vehicle in CPStoredVehicles(agent)) {
+        uuid_t candidate;
+        if (CPGetVehicleID(vehicle, candidate) && uuid_compare(candidate, wanted) == 0) return vehicle;
+    }
+    return nil;
+}
+
+// Works out which car a live session runs with. Returns nil rather than
+// guess when nothing ties a car to it.
+static id CPIdentifyCar(CRCarKitServiceAgent *agent, id session, CPCarMatch *how) {
+    id car = session ? CPStoredMatch(agent, session, YES) : nil;
+    if (car) {
+        *how = CPCertificate(session) ? CPCarMatchCertificate : CPCarMatchName;
+        return car;
+    }
+    NSSet *onBluetooth = CPVehiclesOnBluetooth(agent);
+    if (onBluetooth.count == 1) {
+        *how = CPCarMatchBluetooth;
+        return onBluetooth.anyObject;
+    }
+    NSMutableSet *viaIAP = [NSMutableSet set];
+    for (id link in CPMessagingVehicles(agent)) {
+        id match = CPStoredMatch(agent, link, YES);
+        if (match) [viaIAP addObject:match];
+    }
+    if (viaIAP.count == 1) {
+        *how = CPCarMatchIAP;
+        return viaIAP.anyObject;
+    }
+    // Several on Bluetooth: prefer the one already remembered.
+    car = CPRememberedCar(agent);
+    if (car) {
+        *how = CPCarMatchRemembered;
+        return car;
+    }
+    *how = CPCarMatchNone;
+    return nil;
+}
+
+static void CPRememberCar(id car, CPCarMatch how) {
+    if (!car) return;
+    gSavedCar = car;
+    gSavedHow = how;
+    uuid_t identifier;
+    if (CPGetVehicleID(car, identifier)) CPPublishCarID(identifier);
+}
+
+static id CPCurrentSession(CRCarKitServiceAgent *agent) {
+    id session = gLiveSession;
+    if (session) return session;
+    id status = [agent respondsToSelector:@selector(sessionStatus)] ? [(id)agent sessionStatus] : nil;
+    return CPValue(status, @"currentSession");
 }
 
 // Cars with a live iAP2 messaging link.
 static NSUInteger CPVehiclesOnIAP(CRCarKitServiceAgent *agent) {
-    @try {
-        id connector = [agent respondsToSelector:@selector(messagingConnector)] ? [agent valueForKey:@"messagingConnector"] : nil;
-        if (![connector respondsToSelector:@selector(connectedVehicles)]) return 0;
-        id vehicles = [connector valueForKey:@"connectedVehicles"];
-        return [vehicles respondsToSelector:@selector(count)] ? [vehicles count] : 0;
-    } @catch (NSException *e) {
-        return 0;
-    }
+    return CPMessagingVehicles(agent).count;
 }
 
 // Publishes a car's name for Settings. The writer keeps its registrations
@@ -312,23 +457,60 @@ static NSString *CPVehicleName(id vehicle) {
     return [name isKindOfClass:NSString.class] && [name length] ? name : nil;
 }
 
-// Names the car for Settings. When a session has just come up it also
-// remembers that car, so a pause brings back the right one.
+// Names the car for Settings. When a session is up it also remembers which
+// car that is, so a pause brings back the right one.
 static void CPPublishCurrentCar(CRCarKitServiceAgent *agent, BOOL connected) {
     @try {
-        id car = connected ? CPSessionCar(agent) : CPNewestVehicle(CPVehiclesOnBluetooth(agent), NO);
-        if (connected && car) gSessionVehicle = car;
+        id car = nil;
+        if (connected) {
+            CPCarMatch how = CPCarMatchNone;
+            car = CPIdentifyCar(agent, CPCurrentSession(agent), &how);
+            if (car) {
+                if (car != gSavedCar) CPLog(@"carkitd: session car %@ (match %ld)", CPVehicleName(car), (long)how);
+                CPRememberCar(car, how);
+            }
+        } else {
+            NSSet *onBluetooth = CPVehiclesOnBluetooth(agent);
+            car = onBluetooth.count == 1 ? onBluetooth.anyObject : nil;
+        }
         NSString *name = CPVehicleName(car);
+        // Not matched to a stored car: the session still knows the car's
+        // name, which beats showing an old one.
+        if (!name && connected) {
+            id sessionName = CPValue(CPValue(CPCurrentSession(agent), @"configuration"), @"name");
+            if ([sessionName isKindOfClass:NSString.class] && [sessionName length]) name = sessionName;
+        }
         if (name) CPPublishCarName(name);
     } @catch (NSException *e) {
         CPLog(@"carkitd: car name failed %@", e);
     }
 }
 
+// Stored cars connected over Bluetooth: what carkitd reports, plus any car
+// whose address is among the connected Bluetooth devices.
 static NSSet *CPVehiclesOnBluetooth(CRCarKitServiceAgent *agent) {
-    if (![agent respondsToSelector:@selector(pairedVehiclesConnectedOnBluetooth)]) return [NSSet set];
-    id vehicles = [agent pairedVehiclesConnectedOnBluetooth];
-    return [vehicles isKindOfClass:NSSet.class] ? vehicles : [NSSet set];
+    NSMutableSet *set = [NSMutableSet set];
+    @try {
+        if ([agent respondsToSelector:@selector(pairedVehiclesConnectedOnBluetooth)]) {
+            id vehicles = [agent pairedVehiclesConnectedOnBluetooth];
+            if ([vehicles isKindOfClass:NSSet.class]) [set unionSet:vehicles];
+            else if ([vehicles isKindOfClass:NSArray.class]) [set addObjectsFromArray:vehicles];
+        }
+        NSSet *addresses = CPConnectedAddresses(agent);
+        if (addresses.count) {
+            for (id vehicle in CPStoredVehicles(agent)) {
+                NSString *address = CPVehicleAddress(vehicle);
+                if (address && [addresses containsObject:address]) [set addObject:vehicle];
+            }
+        }
+    } @catch (NSException *e) {
+    }
+    return set;
+}
+
+// Whether the saved car, or any stored car, is reachable right now.
+static BOOL CPCarNearby(CRCarKitServiceAgent *agent) {
+    return CPVehiclesOnBluetooth(agent).count || CPMessagingVehicles(agent).count;
 }
 
 // Whether a phone call is up, so a Bluetooth restart does not drop it and an
@@ -388,14 +570,21 @@ static BOOL CPIsBluetoothAttempt(NSUInteger attempt) {
     return NO;
 }
 
-// The cars to bring back: the one paused, or failing that whatever is on
-// Bluetooth, or the most recently used car.
+// The cars to call: the saved car (or the remembered one after a carkitd
+// restart) plus any car on Bluetooth right now, which is in reach either way.
+// Only with nothing at all to go on are all wireless cars tried, so a run is
+// never stuck calling nobody.
 static NSSet *CPReconnectVehicles(CRCarKitServiceAgent *agent) {
-    if (gPausedVehicles.count) return gPausedVehicles;
     NSMutableSet *vehicles = [NSMutableSet setWithSet:CPVehiclesOnBluetooth(agent)];
+    id saved = gSavedCar ?: CPRememberedCar(agent);
+    if (saved) {
+        if (!gSavedCar) CPRememberCar(saved, CPCarMatchRemembered);
+        [vehicles addObject:saved];
+    }
     if (!vehicles.count) {
-        id recent = CPMostRecentPairedVehicle(agent);
-        if (recent) [vehicles addObject:recent];
+        for (id vehicle in CPStoredVehicles(agent)) {
+            if (CPVehicleAddress(vehicle)) [vehicles addObject:vehicle];
+        }
     }
     return vehicles;
 }
@@ -476,9 +665,68 @@ static void CPStartReconnect(uint64_t flags, NSTimeInterval delay) {
     });
 }
 
+// Reconnect Now, from Settings, Control Center, the alert or a reset. Runs
+// whenever there is any car to call, even with nothing on Bluetooth: that is
+// exactly when the car needs its Bluetooth link brought back. Asked before
+// carkitd is ready, it runs once the service agent exists.
+
+static void CPManualReconnect(void) {
+    CRCarKitServiceAgent *agent = gAgent;
+    if (CPIsPaused() || gConnected) return;
+    if (!agent) {
+        CPLog(@"carkitd: reconnect requested before the agent, holding it");
+        gPendingReconnect = YES;
+        return;
+    }
+    gPendingReconnect = NO;
+    if (!CPReconnectVehicles(agent).count) {
+        CPLog(@"carkitd: reconnect requested with no car paired");
+        CPReportReconnect(CPReconnectPack(0, 0, 0, 0, kCPReconnectGaveUp | kCPReconnectManual));
+        return;
+    }
+    CPLog(@"carkitd: reconnect requested");
+    CPStartReconnect(kCPReconnectManual, 0.2);
+}
+
+// Self-healing: a car came back on Bluetooth with CarPlay allowed and no
+// run going, yet no session shows up. iOS normally starts CarPlay by itself
+// here; if it has not after 15 seconds, give it the same nudge a resume does.
+// At most once every two minutes.
+static void CPNudgeIfStuck(void) {
+    static CFAbsoluteTime last;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - last < 120) return;
+    last = now;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        CRCarKitServiceAgent *agent = gAgent;
+        if (!agent || gConnected || CPIsPaused() || CPIsReconnecting()) return;
+        if (![agent respondsToSelector:@selector(attemptConnectionWithVehicles:)]) return;
+        // Only cars that are really here: headphones connecting must not
+        // send the phone calling a parked car.
+        NSMutableSet *vehicles = [NSMutableSet setWithSet:CPVehiclesOnBluetooth(agent)];
+        for (id link in CPMessagingVehicles(agent)) {
+            id match = CPStoredMatch(agent, link, YES);
+            if (match) [vehicles addObject:match];
+        }
+        if (!vehicles.count) return;
+        CPLog(@"carkitd: car is back but CarPlay is not, nudging");
+        @try {
+            [agent attemptConnectionWithVehicles:vehicles];
+        } @catch (NSException *e) {
+            return;
+        }
+        CPReportReconnect(CPReconnectPack(0, (unsigned)vehicles.count, (unsigned)CPVehiclesOnBluetooth(agent).count,
+                                          (unsigned)CPVehiclesOnIAP(agent), kCPReconnectCarCalled));
+    });
+}
+
 // The car came back on Bluetooth or iAP2 by itself while a reconnect is
 // running: that is the best moment to tell it CarPlay is available again.
 static void CPCarCameBack(NSString *how) {
+    if (!gConnected && !CPIsPaused() && !CPIsReconnecting()) {
+        CPNudgeIfStuck();
+        return;
+    }
     if (!gReconnectAttempt || !CPIsReconnecting() || gConnected || CPIsPaused()) return;
     CPLog(@"carkitd: car back on %@", how);
     NSUInteger generation = gReconnectGeneration;
@@ -522,9 +770,9 @@ static void CPInstallCarCallbacks(void) {
     CPLog(@"carkitd: car callbacks Bluetooth %d iAP2 %d Wi-Fi %d", bt, iap, wifi);
 }
 
-// An open-ended pause ends once the car has been off Bluetooth for a while,
-// so the next drive does not start with CarPlay blocked.
-static const NSTimeInterval kCPLeftCarAfter = 300;
+// An open-ended pause ends once no car has been on Bluetooth or iAP2 for ten
+// minutes, so the next drive does not start with CarPlay blocked.
+static const NSTimeInterval kCPLeftCarAfter = 600;
 static dispatch_source_t gLeftCarTimer;
 static CFAbsoluteTime gNoCarSince;
 static BOOL gLeftCar;
@@ -545,14 +793,14 @@ static void CPStartLeftCarWatch(void) {
             CPStopLeftCarWatch();
             return;
         }
-        if (CPVehiclesOnBluetooth(agent).count) {
+        if (CPCarNearby(agent)) {
             gNoCarSince = 0;
             return;
         }
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
         if (!gNoCarSince) gNoCarSince = now;
         if (now - gNoCarSince < kCPLeftCarAfter) return;
-        CPLog(@"carkitd: no car on Bluetooth for %.0f s, ending the pause", now - gNoCarSince);
+        CPLog(@"carkitd: no car nearby for %.0f s, ending the pause", now - gNoCarSince);
         CPStopLeftCarWatch();
         gLeftCar = YES;
         notify_post(kCPLeftCarNotification);
@@ -614,13 +862,21 @@ static void CPCarkitdStateChanged(void) {
             [agent _dismissReconnectionEnableWiFiAlertExceptForVehicle:nil];
         }
         if (paused && !wasPaused) {
-            // Remember the car to call back on resume: the one CarPlay was
-            // running with, in case its Bluetooth link drops while paused.
-            id car = (gConnected && gSessionVehicle) ? gSessionVehicle : CPSessionCar(agent);
-            gPausedVehicles = car ? [NSSet setWithObject:car] : nil;
-            NSString *name = CPVehicleName(car);
+            // Remember the car to call back on resume: the one this CarPlay
+            // session runs with. Paused again before CarPlay came back, there
+            // is no session to look at, so the car saved last time stays.
+            if (gConnected) {
+                CPCarMatch how = CPCarMatchNone;
+                id car = CPIdentifyCar(agent, CPCurrentSession(agent), &how);
+                if (car) CPRememberCar(car, how);
+            } else if (!gSavedCar) {
+                id car = CPRememberedCar(agent);
+                if (car) CPRememberCar(car, CPCarMatchRemembered);
+            }
+            NSString *name = CPVehicleName(gSavedCar);
             if (name) CPPublishCarName(name);
-            notify_post(kCPPausedCarNotification);
+            static int token = -1;
+            CPHoldState(kCPPausedCarNotification, &token, gSavedCar ? (uint64_t)gSavedHow : 0);
         }
         // Same path iOS takes when the Screen Time restriction changes. It
         // re-reads isCarPlayAllowed, cancels or allows session requests and
@@ -855,7 +1111,7 @@ static void CPShowGaveUp(BOOL canRetry) {
     NSString *car = CPReadCarName();
     NSString *message = canRetry
         ? [NSString stringWithFormat:@"CarPlay did not come back%@ after 10 minutes of trying. Turning the car off and on again also brings it back.", car ? [NSString stringWithFormat:@" on %@", car] : @""]
-        : @"No car is connected to this iPhone over Bluetooth right now.";
+        : @"There is no paired CarPlay car to reconnect to.";
     NSMutableDictionary *info = [@{
         (__bridge NSString *)kCFUserNotificationAlertHeaderKey: @"CarPlay Did Not Reconnect",
         (__bridge NSString *)kCFUserNotificationAlertMessageKey: message,
@@ -889,7 +1145,7 @@ static void CPLogReconnect(uint64_t value) {
     unsigned attempt = CPReconnectAttempt(value), tried = CPReconnectTried(value);
     if (value & kCPReconnectGaveUp) {
         if (tried) CPEvent(@"Reconnect gave up after attempt %u (Bluetooth %u, iAP2 %u)", attempt, CPReconnectOnBT(value), CPReconnectOnIAP(value));
-        else if (value & kCPReconnectManual) CPEvent(@"Reconnect asked for with no car nearby");
+        else if (value & kCPReconnectManual) CPEvent(@"Reconnect asked for with no car paired");
         else CPEvent(@"Reconnect found no paired car");
         // Only worth an alert while still in the car, or when asked by hand.
         if ((tried && CPReconnectOnBT(value)) || (value & kCPReconnectManual)) CPShowGaveUp(tried != 0);
@@ -905,6 +1161,38 @@ static void CPLogReconnect(uint64_t value) {
     CPEvent(@"Reconnect attempt %u (%u car%@, %@)", attempt, tried, tried == 1 ? @"" : @"s", [notes componentsJoinedByString:@", "]);
 }
 
+// Keeps the remembered car's identifier in notifyd for carkitd and saves it
+// in preferences, so it is back after a respring or a reboot.
+static void CPRestoreCarID(void) {
+    static int held[2];
+    for (int i = 0; i < 2; i++) {
+        char name[96];
+        CPCarIDName(name, sizeof(name), i);
+        notify_register_check(name, &held[i]);
+    }
+    uuid_t current;
+    if (!CPReadCarID(current)) {
+        CFPreferencesAppSynchronize(kCPPrefsDomain);
+        NSString *saved = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("LastCarID"), kCPPrefsDomain));
+        NSUUID *uuid = [saved isKindOfClass:NSString.class] ? [[NSUUID alloc] initWithUUIDString:saved] : nil;
+        if (uuid) {
+            uuid_t bytes;
+            [uuid getUUIDBytes:bytes];
+            uint64_t halves[2];
+            memcpy(halves, bytes, 16);
+            for (int i = 0; i < 2; i++) notify_set_state(held[i], halves[i]);
+        }
+    }
+    int token;
+    notify_register_dispatch(kCPCarIDNotification, &token, dispatch_get_main_queue(), ^(int t) {
+        uuid_t bytes;
+        if (!CPReadCarID(bytes)) return;
+        NSString *value = [[NSUUID alloc] initWithUUIDBytes:bytes].UUIDString;
+        CFPreferencesSetAppValue(CFSTR("LastCarID"), (__bridge CFStringRef)value, kCPPrefsDomain);
+        CFPreferencesAppSynchronize(kCPPrefsDomain);
+    });
+}
+
 static void CPSetUpSpringBoard(void) {
     // Pick up a pause that outlived a respring, or clear one that expired.
     uint64_t state = CPReadState();
@@ -913,14 +1201,31 @@ static void CPSetUpSpringBoard(void) {
     else CPScheduleResume(state);
     CPMarkHook(CPHookSpringBoard);
 
+    CPRestoreCarID();
+
+    // Taps closer together than a second are one tap, so a quick double tap
+    // never leaves carkitd half way between pausing and resuming.
+    BOOL (^settled)(void) = ^BOOL {
+        static CFAbsoluteTime last;
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (now - last < 1.0) {
+            CPEvent(@"Ignored a second tap within a second");
+            return NO;
+        }
+        last = now;
+        return YES;
+    };
     int token;
     notify_register_dispatch(kCPToggleNotification, &token, dispatch_get_main_queue(), ^(int t) {
+        if (!settled()) return;
         if (CPIsPaused()) CPResume(@"toggle"); else CPPause(@"toggle");
     });
     notify_register_dispatch(kCPPauseNotification, &token, dispatch_get_main_queue(), ^(int t) {
+        if (!settled() || CPIsPaused()) return;
         CPPause(@"Control Center");
     });
     notify_register_dispatch(kCPResumeNotification, &token, dispatch_get_main_queue(), ^(int t) {
+        if (!settled() || !CPIsPaused()) return;
         CPResume(@"Control Center");
     });
     notify_register_dispatch(kCPResetNotification, &token, dispatch_get_main_queue(), ^(int t) {
@@ -931,6 +1236,11 @@ static void CPSetUpSpringBoard(void) {
             if (!restarted) notify_post(kCPRestartCarkitd);
             dispatch_async(dispatch_get_main_queue(), ^{
                 CPEvent(@"Reset from Settings, carkitd %@", restarted ? @"restarted" : @"asked to restart");
+            });
+            // Then reconnect, rather than wait for the car to try again. A
+            // fresh carkitd holds the request until it is ready.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (!CPIsConnected()) notify_post(kCPReconnectNowNotification);
             });
         });
     });
@@ -943,12 +1253,15 @@ static void CPSetUpSpringBoard(void) {
         }
     });
     notify_register_dispatch(kCPPausedCarNotification, &token, dispatch_get_main_queue(), ^(int t) {
+        uint64_t how = 0;
+        notify_get_state(t, &how);
         NSString *car = CPReadCarName();
-        CPEvent(@"Saved %@ to bring back", car ?: @"no car");
+        if (how) CPEvent(@"Saved %@ to bring back, %@", car ?: @"a car", CPDescribeMatch((CPCarMatch)how));
+        else CPEvent(@"Could not tell which car this is, will call any car in reach");
     });
     notify_register_dispatch(kCPLeftCarNotification, &token, dispatch_get_main_queue(), ^(int t) {
         if (CPReadState() != UINT64_MAX) return;
-        CPEvent(@"Pause ended, no car on Bluetooth for 5 min");
+        CPEvent(@"Pause ended, no car nearby for 10 min");
         CPWriteState(0);
     });
     // Hold the car name open so it survives carkitd restarts, and remember the
@@ -1028,18 +1341,7 @@ static void CPHookCarKit(void) {
                 if (CPReadState() == UINT64_MAX) CPStartLeftCarWatch();
             });
             notify_register_dispatch(kCPReconnectNowNotification, &token, dispatch_get_main_queue(), ^(int t) {
-                CRCarKitServiceAgent *agent = gAgent;
-                if (CPIsPaused() || gConnected || !agent) return;
-                // Only with a car nearby, so a stray tap at home does not
-                // spend ten minutes calling a car that is switched off.
-                NSUInteger onBluetooth = CPVehiclesOnBluetooth(agent).count, onIAP = CPVehiclesOnIAP(agent);
-                if (!onBluetooth && !onIAP) {
-                    CPLog(@"carkitd: reconnect requested with no car nearby");
-                    CPReportReconnect(CPReconnectPack(0, 0, 0, 0, kCPReconnectGaveUp | kCPReconnectManual));
-                    return;
-                }
-                CPLog(@"carkitd: reconnect requested");
-                CPStartReconnect(kCPReconnectManual, 0.2);
+                CPManualReconnect();
             });
             // Reset from Settings: exit cleanly and let launchd start a fresh
             // carkitd, which reconnects to the car the way it does at boot.

@@ -4,6 +4,7 @@
 #include <notify.h>
 #include <stdint.h>
 #include <time.h>
+#include <uuid/uuid.h>
 
 // Pause state lives in notifyd rather than a file, so sandboxed daemons
 // (carkitd, bluetoothd, iaptransportd) can read it without file access.
@@ -83,8 +84,68 @@ static inline uint64_t CPReconnectPack(unsigned attempt, unsigned tried, unsigne
 #define kCPReconnectingNotification "com.drahmedhesham.carpause.reconnecting"
 // Asks carkitd to run the whole reconnect sequence again.
 #define kCPReconnectNowNotification "com.drahmedhesham.carpause.reconnect-now"
-// carkitd saved the car to bring back; its name is in the car name state.
+// carkitd saved the car to bring back; its name is in the car name state and
+// the state says how it was matched.
 #define kCPPausedCarNotification    "com.drahmedhesham.carpause.paused-car"
+
+typedef NS_ENUM(NSInteger, CPCarMatch) {
+    CPCarMatchNone = 0,
+    CPCarMatchCertificate,  // the session's MFi certificate serial
+    CPCarMatchName,         // the session's car name
+    CPCarMatchBluetooth,    // the only car on Bluetooth
+    CPCarMatchIAP,          // the only car with an iAP2 link
+    CPCarMatchRemembered,   // the car remembered from before
+};
+
+static inline NSString *CPDescribeMatch(CPCarMatch how) {
+    switch (how) {
+        case CPCarMatchCertificate: return @"matched by its certificate";
+        case CPCarMatchName:        return @"matched by name";
+        case CPCarMatchBluetooth:   return @"the car on Bluetooth";
+        case CPCarMatchIAP:         return @"the car on iAP2";
+        case CPCarMatchRemembered:  return @"remembered from before";
+        default:                    return @"not identified";
+    }
+}
+
+// The remembered car's CRVehicle identifier, a UUID in two 8-byte states.
+// carkitd writes it when CarPlay connects; SpringBoard holds the names open
+// and saves the value, so it outlives carkitd restarts and reboots.
+#define kCPCarIDNotification "com.drahmedhesham.carpause.car-id"
+
+static inline uint64_t CPReadNamedState(const char *name);
+
+static inline void CPCarIDName(char *buffer, size_t size, int index) {
+    snprintf(buffer, size, "%s.%d", kCPCarIDNotification, index);
+}
+
+static inline void CPPublishCarID(const uuid_t identifier) {
+    static int tokens[2] = {-1, -1};
+    uint64_t halves[2];
+    memcpy(halves, identifier, 16);
+    for (int i = 0; i < 2; i++) {
+        char name[96];
+        CPCarIDName(name, sizeof(name), i);
+        if (tokens[i] < 0 && notify_register_check(name, &tokens[i]) != NOTIFY_STATUS_OK) {
+            tokens[i] = -1;
+            return;
+        }
+        notify_set_state(tokens[i], halves[i]);
+    }
+    notify_post(kCPCarIDNotification);
+}
+
+static inline BOOL CPReadCarID(uuid_t out) {
+    uint64_t halves[2] = {0, 0};
+    for (int i = 0; i < 2; i++) {
+        char name[96];
+        CPCarIDName(name, sizeof(name), i);
+        halves[i] = CPReadNamedState(name);
+    }
+    if (!halves[0] && !halves[1]) return NO;
+    memcpy(out, halves, 16);
+    return YES;
+}
 // carkitd saw no car on Bluetooth for a while during an open-ended pause.
 #define kCPLeftCarNotification      "com.drahmedhesham.carpause.left-car"
 
